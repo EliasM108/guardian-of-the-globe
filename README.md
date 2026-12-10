@@ -18,12 +18,11 @@ The Graphics settings tab is not finished yet and is greyed out. Full screen and
 ## Quick start (Windows 10/11, 64-bit)
 
 1. Download this repository as a ZIP from the green **Code** button and unzip it anywhere.
-2. Download **`toolpack.zip`** from the [v0.1.0 release](https://github.com/EliasM108/guardian-of-the-globe/releases/tag/v0.1.0) and put it next to `Guardian of the Globe.exe` (do not unzip it).
-3. Start `Guardian of the Globe.exe`.
-4. Press **COMPILE GAME** and pick your `.iso` (USA or EU). The first build takes a while and needs a few GB of free disk space.
-5. Press **PLAY**.
+2. Start `Guardian of the Globe.exe` (keep the `toolpack` folder next to it: it holds the offline build tools). If Windows or your antivirus blocks the exe, double-click `Start.cmd` instead: it starts the same app.
+3. Press **COMPILE GAME** and pick your `.iso` (USA or EU). The first build takes a while and needs a few GB of free disk space.
+4. Press **PLAY**.
 
-The app works fully offline. It never downloads anything and never checks for updates: the build tools come from `toolpack.zip`.
+The app works fully offline. It never downloads anything and never checks for updates: the build tools come from the `toolpack` folder.
 
 ## Settings
 

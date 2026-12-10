@@ -81,4 +81,5 @@ __pycache__/
 settings.json
 
 /toolpack.*
-/toolpack/
+/toolpack/toolpack.zip
+/toolpack/*.tmp

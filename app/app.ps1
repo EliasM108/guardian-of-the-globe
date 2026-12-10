@@ -365,7 +365,28 @@ function Find-ToolPack {
         $p = Join-Path $Root $n
         if (Test-Path -LiteralPath $p) { return $p }
     }
-    return ''
+    # the pack ships in pieces (toolpack\toolpack.zip.part1, .part2, ...) so that it fits in the repository: join them once
+    $dir = Join-Path $Root 'toolpack'
+    $parts = @()
+    for ($i = 1; $i -le 40; $i++) {
+        $pp = Join-Path $dir ('toolpack.zip.part' + $i)
+        if (Test-Path -LiteralPath $pp) { $parts += $pp } else { break }
+    }
+    if ($parts.Count -eq 0) { return '' }
+    $out = Join-Path $dir 'toolpack.zip'
+    $tmp = $out + '.tmp'
+    try {
+        $fs = [IO.File]::Create($tmp)
+        try { foreach ($pp in $parts) { $bytes = [IO.File]::ReadAllBytes($pp); $fs.Write($bytes, 0, $bytes.Length) } } finally { $fs.Close() }
+        $want = ''
+        $sf = Join-Path $dir 'toolpack.sha256'
+        if (Test-Path -LiteralPath $sf) { $want = ([string](Get-Content -LiteralPath $sf -TotalCount 1)).Trim().ToUpper() }
+        if ($want -and ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $want)) { Remove-Item -LiteralPath $tmp -Force; return '' }
+        Move-Item -LiteralPath $tmp -Destination $out -Force
+        return $out
+    } catch {
+        return ''
+    }
 }
 
 function Test-SetupNeeded {
@@ -2420,7 +2441,7 @@ function Start-Build([string]$name, [string]$image, [bool]$faster = $false, $pat
     $tc = Get-ToolchainState
     $b.Tools = @{ Missing = @($tc.Missing); Total = [double]$tc.Bytes; Done = 0.0; Cur = 0.0; Current = $null; Short = '' }
     if ($tc.Missing.Count -gt 0 -or -not $tc.HasEnv) {
-        if (-not (Find-ToolPack)) { Set-BuildFailed $b 'The offline build tools are missing. Put toolpack.zip next to Guardian of the Globe.exe (it is attached to the project release; this app never downloads anything), then press Try again.'; return }
+        if (-not (Find-ToolPack)) { Set-BuildFailed $b 'The offline build tools are missing. The toolpack folder that comes with the app is missing or damaged. Download the complete repository ZIP again (the toolpack folder must stay next to Guardian of the Globe.exe; this app never downloads anything), then press Try again.'; return }
         $b.Plan += @{ Id = 'tools'; Weight = 30 }
     }
     if ((Test-SetupNeeded) -or $b.Plan.Count -gt 0 -or ($batch -and $batch.First)) { $b.Plan += @{ Id = 'setup'; Weight = 12 } }
