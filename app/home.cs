@@ -142,6 +142,7 @@ namespace Gotg
 
         public void SetBuild(string status, string detail, int percent, string elapsed, bool failed)
         {
+            if (!failed) MapBuild(ref status, ref detail);
             bStatus = status ?? "";
             bDetail = detail ?? "";
             bPercent = percent;
@@ -149,6 +150,32 @@ namespace Gotg
             bool changed = (failed != bFailed);
             bFailed = failed;
             if (changed && view == View.Build) BuildItems();
+        }
+
+                private static string Grp(string s, string pat, int i)
+        {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(s ?? "", pat);
+            return m.Success ? m.Groups[i].Value : "";
+        }
+
+        private static void MapBuild(ref string status, ref string detail)
+        {
+            string s = status ?? "";
+            string d = detail ?? "";
+            string a = Grp(d, @"(\d+) of (\d+)", 1), b = Grp(d, @"(\d+) of (\d+)", 2);
+            int n = 0, t = 0;
+            int.TryParse(a, out n); int.TryParse(b, out t);
+            string pc = (t > 0) ? " (" + (100 * n / t).ToString() + "%)" : "";
+            if (s.StartsWith("Compiling the translated game")) { status = "Building your native game"; detail = "Piece " + a + " of " + b + pc + ". Turning the game code into a program for your PC."; }
+            else if (s.StartsWith("Building the PS2 runtime")) { status = "Building the game engine"; detail = "Piece " + a + " of " + b + pc + ". Done once and reused by every game."; }
+            else if (s.StartsWith("Compiling the one-file program")) { status = "Building the final program"; detail = "Piece " + a + " of " + b + pc + ". Done once for each game."; }
+            else if (s.StartsWith("Building the translator tools")) { status = "Preparing the translator"; detail = "Step " + Grp(d, @"(\d+) of (\d+)", 1) + " of " + Grp(d, @"(\d+) of (\d+)", 2) + "."; }
+            else if (s.StartsWith("Preparing the translator")) { status = "Preparing the translator"; detail = "Getting the graphics and window parts ready."; }
+            else if (s.StartsWith("Setting up your workshop") || s.StartsWith("Unpacking build tools") || s.StartsWith("Downloading build tools") || s.StartsWith("Checking the build tools")) { status = "Preparing your toolkit"; detail = "Unpacking and checking the build tools. This happens only once."; }
+            else if (s.StartsWith("Copying the files off the disc")) { status = "Reading your game disc"; detail = "Extracting the game files. This is temporary."; }
+            else if (s.StartsWith("Preparing the one-file") || s.StartsWith("Putting everything into one file")) { status = "Packaging your game"; detail = "Putting everything into one file, so the game runs on its own."; }
+            else if (s.StartsWith("Unpacking the disc image")) { status = "Unpacking your disc image"; detail = "A large disc can take several minutes."; }
+            else if (s.StartsWith("Testing the game")) { status = "Testing the translation"; detail = "Round " + Grp(s, @"round (\d+)", 1) + " of up to " + Grp(s, @"at most (\d+)", 1) + ". Each round can take a minute or more."; }
         }
 
         public void SetSaveDir(string p) { saveDir = p ?? ""; if (view == View.Settings) BuildItems(); }
@@ -1026,8 +1053,8 @@ namespace Gotg
             capBase = (ushort)(capBase & nowM);
             if (el < 0.3 || fresh == 0) return;
             int phys = -1;
-            for (int q = 0; q < 6; q++) { if ((fresh & PadBits[q]) != 0) { phys = q; break; } }
-            if (phys < 0) { ShowNotice("That button cannot be remapped. Use A, B, X, Y, LB or RB."); return; }
+            ushort[] xbits = new ushort[] { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200 }; for (int q = 0; q < 6; q++) { if ((fresh & xbits[q]) != 0) { phys = q; break; } }
+            if (phys < 0) { ShowNotice("That button cannot be remapped (code " + fresh.ToString("X4") + "). Use A, B, X, Y, LB or RB."); return; }
             string oldT = padMap[phys];
             int holder = -1;
             for (int q = 0; q < 6; q++) { if (padMap[q] == PadActTargets[pi]) holder = q; }

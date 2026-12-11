@@ -145,6 +145,44 @@ void audio_save() {
     }
 }
 
+const std::uint16_t kPadActMask[6] = {kCross, kCircle, kSquare, kTriangle, kL1, kR1};
+const char *const kPadActLabel[6] = {"Cross", "Circle", "Square", "Triangle", "L1", "R1"};
+const char *const kPadPhysName[8] = {"A", "B", "X", "Y", "LB", "RB", "LS", "RS"};
+const char *const kPadIniKey[8] = {"a", "b", "x", "y", "lb", "rb", "ls", "rs"};
+
+const char *pad_target_name(std::uint16_t m) {
+    switch (m) {
+    case kCross: return "cross";
+    case kCircle: return "circle";
+    case kSquare: return "square";
+    case kTriangle: return "triangle";
+    case kL1: return "l1";
+    case kR1: return "r1";
+    case kL2: return "l2";
+    case kR2: return "r2";
+    case kL3: return "l3";
+    case kR3: return "r3";
+    case kStart: return "start";
+    case kSelect: return "select";
+    default: return "none";
+    }
+}
+
+std::string pad_holder_text(std::uint16_t mask) {
+    for (int i = 0; i < 8; ++i)
+        if (g_pad_mask[i] == mask) return kPadPhysName[i];
+    return "Unassigned";
+}
+
+void pad_map_save() {
+    if (g_pad_ini_path.empty()) return;
+    if (std::FILE *f = ps2::os::open(g_pad_ini_path, "w")) {
+        std::fprintf(f, "# Guardian of the Globe: controller buttons (pad button = PS2 button). Edited in the app and in the F1 menu.\n");
+        for (int i = 0; i < 8; ++i) std::fprintf(f, "%s = %s\n", kPadIniKey[i], pad_target_name(g_pad_mask[i]));
+        std::fclose(f);
+    }
+}
+
 void pad_map_load() {
     for (std::size_t i = 0; i < kPadCount; ++i) g_pad_mask[i] = kPadButtons[i].mask;
     const std::string text = ini_read(g_pad_ini_path);
@@ -1011,7 +1049,8 @@ void menu_paint(bool show_again = true) {
         v.sharp_locked = g_sharp_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         if (g_menu.on_keys_page()) {
-            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
+            if (g_menu.on_pad_page()) { for (int a = 0; a < 6; ++a) v.key_rows.push_back({kPadActLabel[a], pad_holder_text(kPadActMask[a])}); }
+            else for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
         g_menu.draw(w, h, v, g_menu_picture);
@@ -1129,7 +1168,51 @@ int mouse_input(Uint8 button) {
 
 // The keys page waits for a key: the next key or mouse button (wheel too) is the highlighted button's new key. Esc or a controller button
 // cancels. Always true for the events that belong to input (nothing reaches the game).
+bool pad_capture_event(const SDL_Event &e) {
+    switch (e.type) {
+    case SDL_KEYDOWN:
+        if (e.key.repeat) return true;
+        if (e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+            g_menu.stop_capture();
+            g_key_note = "Nothing changed.";
+            menu_paint();
+        }
+        return true;
+    case SDL_CONTROLLERBUTTONDOWN: {
+        int phys = -1;
+        for (int i = 0; i < 8; ++i)
+            if (kPadButtons[i].button == e.cbutton.button) phys = i;
+        const int row = g_menu.key_row();
+        if (phys < 0 || row < 0 || row >= 6) {
+            g_menu.stop_capture();
+            g_key_note = "That button cannot be used here (code " + std::to_string(static_cast<int>(e.cbutton.button)) + ").";
+            menu_paint();
+            return true;
+        }
+        const std::uint16_t want = kPadActMask[row];
+        if (g_pad_mask[phys] == want) { g_menu.stop_capture(); g_key_note = std::string(kPadActLabel[row]) + " is already " + kPadPhysName[phys]; menu_paint(); return true; }
+        const std::uint16_t old = g_pad_mask[phys];
+        for (int i = 0; i < 8; ++i)
+            if (i != phys && g_pad_mask[i] == want) g_pad_mask[i] = 0;
+        std::string lost_note;
+        for (int a = 0; a < 6; ++a)
+            if (old != 0 && old != want && kPadActMask[a] == old) lost_note = std::string(" (") + kPadActLabel[a] + " is now unassigned)";
+        g_pad_mask[phys] = want;
+        g_menu.stop_capture();
+        pad_map_save();
+        g_key_note = std::string(kPadActLabel[row]) + " = " + kPadPhysName[phys] + lost_note;
+        std::fprintf(stderr, "[menu] controller: %s\n", g_key_note.c_str());
+        menu_paint();
+        return true;
+    }
+    case SDL_KEYUP: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: case SDL_MOUSEWHEEL:
+    case SDL_CONTROLLERBUTTONUP: case SDL_CONTROLLERAXISMOTION: return true;
+    default: return false;
+    }
+}
+
 bool capture_event(const SDL_Event &e) {
+    if (g_menu.on_pad_page()) return pad_capture_event(e);
     int input = 0;
     switch (e.type) {
     case SDL_KEYDOWN:
@@ -1206,8 +1289,19 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::fullscreen: toggle_fullscreen(); break;
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
+    case Command::key_tab:
+        g_menu.toggle_pad();
+        g_menu.set_key_rows(g_menu.on_pad_page() ? 6 : keymap::kChangeableCount);
+        g_key_note.clear();
+        break;
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
     case Command::key_defaults: {
+        if (g_menu.on_pad_page()) {
+            for (std::size_t i = 0; i < kPadCount; ++i) g_pad_mask[i] = kPadButtons[i].mask;
+            pad_map_save();
+            g_key_note = "The default controller buttons are back.";
+            break;
+        }
         std::vector<int> changed;
         keymap::restore_default_inputs(g_keys, changed);
         write_key_lines(changed);

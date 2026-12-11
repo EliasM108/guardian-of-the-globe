@@ -168,7 +168,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
 
 }  // namespace
 
-int Menu::count() const { return page_ == Page::keys ? key_rows_ + 2 : kEntries; }
+int Menu::count() const { return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::pick ? 3 : kEntries; }
 
 void Menu::fit() {
     const int shown = std::min(key_rows_, kVisibleRows);
@@ -180,9 +180,14 @@ void Menu::fit() {
 }
 
 bool Menu::back() {
+    if (page_ == Page::pick) {
+        page_ = Page::main;
+        selected_ = main_selected_;
+        return true;
+    }
     if (page_ != Page::keys) return false;
-    page_ = Page::main;
-    selected_ = main_selected_;
+    page_ = Page::pick;
+    selected_ = pad_ ? 1 : 0;
     capturing_ = false;
     defaults_armed_ = false;
     return true;
@@ -190,6 +195,7 @@ bool Menu::back() {
 
 void Menu::open() {
     open_ = true;
+    pad_ = false;
     quit_armed_ = false;
     page_ = Page::main;
     capturing_ = false;
@@ -207,6 +213,19 @@ void Menu::move(int delta) {
 }
 
 Command Menu::choose() {
+    if (page_ == Page::pick) {
+        if (selected_ == 2) {
+            back();
+            return Command::none;
+        }
+        pad_ = selected_ == 1;
+        page_ = Page::keys;
+        selected_ = 0;
+        top_ = 0;
+        capturing_ = false;
+        defaults_armed_ = false;
+        return Command::change_keys;
+    }
     if (page_ == Page::keys) {
         if (selected_ < key_rows_) {
             capturing_ = true;
@@ -226,7 +245,7 @@ Command Menu::choose() {
     const Command c = kCommands[selected_];
     if (c == Command::change_keys) {
         main_selected_ = selected_;
-        page_ = Page::keys;
+        page_ = Page::pick;
         selected_ = 0;
         top_ = 0;
         capturing_ = false;
@@ -240,7 +259,7 @@ Command Menu::choose() {
 }
 
 Command Menu::side() const {
-    if (page_ == Page::keys) return Command::none;
+    if (page_ == Page::keys) return capturing_ ? Command::none : Command::key_tab;
     const Command c = kCommands[selected_];
     return c == Command::look || c == Command::scale || c == Command::sharp_2d || c == Command::fullscreen ? c : Command::none;
 }
@@ -256,7 +275,8 @@ bool Menu::select_at(int x, int y) {
         selected_ = now;
         return true;
     }
-    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + kEntries * entry_h_) return false;
+    const int lim = page_ == Page::pick ? 3 : kEntries;
+    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + lim * entry_h_) return false;
     const int now = (y - entry_y_) / entry_h_;
     if (now != selected_) quit_armed_ = false;
     selected_ = now;
@@ -264,7 +284,7 @@ bool Menu::select_at(int x, int y) {
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
-    static const std::string kTitleText = "Change keys - the game waits", kHint = "Enter / click: change a key     Esc / Circle: back",
+    const std::string kTitleText = pad_ ? std::string("Controller - the game waits  (Left/Right: keyboard)") : std::string("Keyboard - the game waits  (Left/Right: controller)"), kHint = pad_ ? std::string("Enter: change, then press a pad button   Esc: back") : std::string("Enter / click: change a key     Esc / Circle: back"), kHintUnused = "Enter / click: change a key     Esc / Circle: back",
                              kFixed = "Not usable: F1-F6 F8 F9 F11 (the program's)", kCapture = "Press a key or mouse button... (Esc: cancel)";
     key_rows_ = static_cast<int>(values.key_rows.size());
     fit();
@@ -311,7 +331,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     for (int r = 0; r < shown; ++r) {
         const int index = top_ + r;
         const Values::KeyRow &row = values.key_rows[index];
-        if (index == selected_ && capturing_) line(index, kCapture, "");
+        if (index == selected_ && capturing_) line(index, pad_ ? std::string("Press a pad button for ") + row.label + "... (Esc: cancel)" : kCapture, "");
         else line(index, row.label, row.keys);
     }
     y += 3 * s;
@@ -325,10 +345,53 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     y += 12 * s;
     c.text(text_x, y, s, kHint, kDim);
     y += 12 * s;
-    c.text(text_x, y, s, kFixed, kDim);
+    c.text(text_x, y, s, pad_ ? std::string("Usable: A B X Y LB RB (sticks stay L3 / R3)") : kFixed, kDim);
+}
+
+void Menu::draw_pick(int window_width, int window_height, Picture &out) {
+    static const char *const kRows[3] = {"Keyboard and mouse", "Controller (gamepad)", "Back"};
+    static const std::string kTitleText = "Change buttons - the game waits", kHint = "Enter: open     Esc / Circle: back";
+    const int pad = 8, bar_h = 14, bar_pad = 5, chars = 34;
+    const int units_w = 2 * pad + 2 * bar_pad + chars * 6;
+    const int units_h = pad + 8 + 12 + 3 * bar_h + 11 + 8 + pad;
+    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
+    out.width = units_w * s;
+    out.height = units_h * s;
+    out.x = std::max(0, (window_width - out.width) / 2);
+    out.y = std::max(0, (window_height - out.height) / 2);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
+    Canvas c{out};
+    const int frame = std::max(1, s / 2);
+    c.fill(0, 0, out.width, frame, kFrame);
+    c.fill(0, out.height - frame, out.width, frame, kFrame);
+    c.fill(0, 0, frame, out.height, kFrame);
+    c.fill(out.width - frame, 0, frame, out.height, kFrame);
+    int y = pad * s;
+    c.text((pad + bar_pad) * s, y, s, kTitleText, kTitle);
+    y += 8 * s + 6 * s;
+    c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
+    y += 6 * s;
+    entry_x_ = out.x + pad * s;
+    entry_y_ = out.y + y;
+    entry_w_ = out.width - 2 * pad * s;
+    entry_h_ = bar_h * s;
+    for (int i = 0; i < 3; ++i) {
+        const bool lit = i == selected_;
+        if (lit) c.fill(pad * s, y, out.width - 2 * pad * s, bar_h * s, kBar);
+        c.text((pad + bar_pad) * s, y + 3 * s, s, kRows[i], lit ? kBarText : kText);
+        y += bar_h * s;
+    }
+    y += 5 * s;
+    c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
+    y += 6 * s;
+    c.text((pad + bar_pad) * s, y, s, kHint, kDim);
 }
 
 void Menu::draw(int window_width, int window_height, const Values &values, Picture &out) {
+    if (page_ == Page::pick) {
+        draw_pick(window_width, window_height, out);
+        return;
+    }
     if (page_ == Page::keys) {
         draw_keys(window_width, window_height, values, out);
         return;

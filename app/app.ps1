@@ -2472,7 +2472,7 @@ function Start-Stage([int]$index) {
             $pack = Find-ToolPack
             if ($pack -and (Test-Path -LiteralPath (Join-Path $Root 'scripts\toolpack.ps1'))) {
                 Add-LogLine $b '--- Unpacking the offline build tools ---'
-                Set-Status 'Unpacking the build tools' 'From the offline pack, once. No download is needed.'
+                Set-Status 'Setting up your workshop' 'Unpacking the hero toolkit. This happens only once.'
                 $tpScript = Join-Path $Root 'scripts\toolpack.ps1'
                 $b.Child = Start-Child $powershell "-NoProfile -ExecutionPolicy Bypass -File `"$tpScript`" -Extract `"$pack`" -ForApp" $false
             } else {
