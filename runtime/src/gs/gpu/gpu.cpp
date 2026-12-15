@@ -1853,6 +1853,24 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
     return e.cached_dec;
 }
 
+// PS2_TEX_DUMP=<folder>: debug aid. Every decoded texture is read back once and written as <key>.png plus a textures_index.tsv line.
+bool dump_enabled() { static const bool on = [] { const std::string d = os::env("PS2_TEX_DUMP"); return !d.empty() && d != "0"; }(); return on; }
+const std::string &dump_dir() { static const std::string d = os::env("PS2_TEX_DUMP"); return d; }
+struct DumpItem { std::uint64_t key, pal; std::uint32_t offset, tw, th; bool extra; };
+std::vector<DumpItem> g_dump_items;
+std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> g_dump_seen;
+void dump_pending();
+void dump_note(std::uint32_t *w, std::uint32_t offset, std::uint32_t tw, std::uint32_t th) {
+    if (!dump_enabled()) return;
+    const std::uint64_t key = g_dbp_tex_key[w[12] & 0x3FFFu];
+    if (key == 0 || key == 1ull) return;
+    const std::uint64_t pal = palette_id(w);
+    std::vector<std::uint64_t> &seen = g_dump_seen[key];
+    for (std::uint64_t p : seen) if (p == pal) return;
+    const bool extra = !seen.empty();
+    seen.push_back(pal);
+    g_dump_items.push_back({key, pal, offset, tw, th, extra});
+}
 struct Decode {
     std::uint32_t setup, offset, words;
 };
@@ -1876,7 +1894,7 @@ void plan_decodes(std::uint32_t prims) {
         }
     }
     if (!g_decode) return;
-    const bool big = prims > kDecodePrims, cache = g_dec_on && !hw::enabled();
+    const bool big = prims > kDecodePrims || dump_enabled(), cache = g_dec_on && !hw::enabled();
     if (!big && !(cache && g_dec_small)) return;  // a small batch decodes nothing, but may read what is kept
     ++g_dec_batch;
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
@@ -1915,7 +1933,7 @@ void plan_decodes(std::uint32_t prims) {
                 }
             }
             const double taps = g_setup_taps[i] * ((w[0] & 16384u) ? 4.0 : 1.0) * g_scale * g_scale;
-            return taps * 8.0 >= static_cast<double>(words);
+            return dump_enabled() || taps * 8.0 >= static_cast<double>(words);
         };
         if (cache && tw <= 10 && th <= 10) {
             std::uint64_t ident;
@@ -1961,6 +1979,7 @@ void plan_decodes(std::uint32_t prims) {
                     g_dec_count.decoded_words += words;
                     w[24] = offset;
                     g_decodes.push_back({i, offset, words});
+                    dump_note(w, offset, tw, th);
                     g_assigned.push_back({i, offset, words});
                     continue;
                 }
@@ -1979,6 +1998,7 @@ void plan_decodes(std::uint32_t prims) {
         g_dec_count.picture_words += words;
         w[24] = kCachedWords + g_decoded_used;
         g_decodes.push_back({i, w[24], words});
+        dump_note(w, w[24], tw, th);
         g_assigned.push_back({i, w[24], words});
         g_decoded_used += words;
     }
@@ -2426,7 +2446,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
         }
         if (cached) source = 0x80000000u;
         if (g_cache_seen.size() > 65536) g_cache_seen.clear();
-    } else if (g_tex_overrides_enabled && im.done == 0 && n >= 64) {
+    } else if ((g_tex_overrides_enabled || dump_enabled()) && im.done == 0 && n >= 64) {
         upload_key = content_key(bytes, n);
     }
     if (!source) offset = arena_append(bytes, n);
@@ -2442,7 +2462,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.image = im.id;
     const Range pal_range_of_upload = op.range;
     queue_pre(op);
-    if (g_tex_overrides_enabled) {
+    if (g_tex_overrides_enabled || dump_enabled()) {
         if (op.range.lo < op.range.hi) {
             const std::uint32_t b0 = static_cast<std::uint32_t>(op.range.lo >> 8) & 0x3FFFu;
             const std::uint32_t b1 = static_cast<std::uint32_t>((op.range.hi - 1) >> 8) & 0x3FFFu;
@@ -2902,7 +2922,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         ++g_hitch_now.submits;
     }
     // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
-    const bool async = post::enabled() && !g_live && !hwcache::g_on && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
+    const bool async = post::enabled() && !g_live && !hwcache::g_on && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog && !dump_enabled()
         && (!present_view || post::g_present_texture);
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
@@ -3042,6 +3062,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         wgpuCommandEncoderRelease(enc);
     }
     if (wt::g_on) --wt::g_calls[wt::kSubmit];
+    dump_pending();
     if (g_live) hw::live_submitted();
     hw::memlog_tick(g_instance, g_queue, frame_count());  // PS2_GPU_HW_MEMLOG=<n>
     if (measure) {
@@ -3083,6 +3104,100 @@ bool log_slow_readback(double ms) {
     return slow_reads <= 20 || slow_reads % 100 == 0;
 }
 
+std::uint32_t dump_crc(const std::uint8_t *p, std::size_t n) {
+    static std::uint32_t t[256];
+    static bool init = false;
+    if (!init) { for (std::uint32_t i = 0; i < 256; ++i) { std::uint32_t u = i; for (int k = 0; k < 8; ++k) u = (u & 1u) ? (0xEDB88320u ^ (u >> 1)) : (u >> 1); t[i] = u; } init = true; }
+    std::uint32_t c = 0xFFFFFFFFu;
+    for (std::size_t i = 0; i < n; ++i) c = t[(c ^ p[i]) & 255u] ^ (c >> 8);
+    return ~c;
+}
+
+bool dump_png(const std::string &path, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t> &px) {
+    std::vector<std::uint8_t> raw;
+    raw.reserve(static_cast<std::size_t>(h) * (w * 4 + 1));
+    for (std::uint32_t y = 0; y < h; ++y) {
+        raw.push_back(0);
+        for (std::uint32_t x = 0; x < w; ++x) {
+            const std::uint32_t v = px[static_cast<std::size_t>(y) * w + x];
+            const std::uint32_t a8 = std::min(255u, ((v >> 24) * 255u + 64u) / 128u);
+            raw.push_back(static_cast<std::uint8_t>(v & 255u));
+            raw.push_back(static_cast<std::uint8_t>((v >> 8) & 255u));
+            raw.push_back(static_cast<std::uint8_t>((v >> 16) & 255u));
+            raw.push_back(static_cast<std::uint8_t>(a8));
+        }
+    }
+    std::vector<std::uint8_t> z = {0x78, 0x01};
+    std::size_t pos = 0;
+    for (;;) {
+        const std::size_t n = std::min<std::size_t>(65535, raw.size() - pos);
+        const bool last = pos + n >= raw.size();
+        const std::uint32_t n16 = static_cast<std::uint32_t>(n);
+        z.push_back(last ? 1 : 0);
+        z.push_back(static_cast<std::uint8_t>(n16 & 255u));
+        z.push_back(static_cast<std::uint8_t>(n16 >> 8));
+        z.push_back(static_cast<std::uint8_t>(~n16 & 255u));
+        z.push_back(static_cast<std::uint8_t>((~n16 >> 8) & 255u));
+        z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(pos), raw.begin() + static_cast<std::ptrdiff_t>(pos + n));
+        pos += n;
+        if (last) break;
+    }
+    std::uint32_t ad = 1, bd = 0;
+    for (std::uint8_t c : raw) { ad = (ad + c) % 65521u; bd = (bd + ad) % 65521u; }
+    const std::uint32_t adler = (bd << 16) | ad;
+    for (int s = 24; s >= 0; s -= 8) z.push_back(static_cast<std::uint8_t>(adler >> s));
+    std::vector<std::uint8_t> out = {137, 80, 78, 71, 13, 10, 26, 10};
+    const auto be32 = [](std::vector<std::uint8_t> &v, std::uint32_t x) { for (int s = 24; s >= 0; s -= 8) v.push_back(static_cast<std::uint8_t>(x >> s)); };
+    const auto chunk = [&](const char *type, const std::vector<std::uint8_t> &data) {
+        be32(out, static_cast<std::uint32_t>(data.size()));
+        std::vector<std::uint8_t> body(type, type + 4);
+        body.insert(body.end(), data.begin(), data.end());
+        out.insert(out.end(), body.begin(), body.end());
+        be32(out, dump_crc(body.data(), body.size()));
+    };
+    std::vector<std::uint8_t> ihdr;
+    be32(ihdr, w);
+    be32(ihdr, h);
+    ihdr.push_back(8); ihdr.push_back(6); ihdr.push_back(0); ihdr.push_back(0); ihdr.push_back(0);
+    chunk("IHDR", ihdr);
+    chunk("IDAT", z);
+    chunk("IEND", {});
+    std::FILE *fp = os::open(path.c_str(), "wb");
+    if (!fp) return false;
+    std::fwrite(out.data(), 1, out.size(), fp);
+    std::fclose(fp);
+    return true;
+}
+
+void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset);
+
+// Called after a synchronous submit (dump mode only): the decodes have run, so the pictures can be read back.
+void dump_pending() {
+    if (g_dump_items.empty()) return;
+    static std::FILE *idx = nullptr;
+    std::error_code ec;
+    std::filesystem::create_directories(os::path(dump_dir()), ec);
+    if (!idx) {
+        idx = os::open((dump_dir() + "/textures_index.tsv").c_str(), "w");
+        if (idx) std::fprintf(idx, "# key\twidth\theight\tmtime_ns\tsize\tfile\n");
+    }
+    unsigned wrote = 0, extras = 0;
+    for (const DumpItem &d : g_dump_items) {
+        const std::uint32_t words = 1u << (d.tw + d.th);
+        if (d.tw + d.th > 20) continue;
+        std::vector<std::uint32_t> px(words);
+        read_back(g_decoded, static_cast<std::uint64_t>(words) * 4, px.data(), static_cast<std::uint64_t>(d.offset) * 4);
+        char name[64];
+        if (d.extra) std::snprintf(name, sizeof name, "%016llx_p%08x.png", static_cast<unsigned long long>(d.key), static_cast<unsigned>(d.pal));
+        else std::snprintf(name, sizeof name, "%016llx.png", static_cast<unsigned long long>(d.key));
+        if (!dump_png(dump_dir() + "/" + name, 1u << d.tw, 1u << d.th, px)) continue;
+        if (d.extra) { ++extras; continue; }
+        ++wrote;
+        if (idx) { std::fprintf(idx, "%llx\t%u\t%u\t0\t0\t%s\n", static_cast<unsigned long long>(d.key), 1u << d.tw, 1u << d.th, name); std::fflush(idx); }
+    }
+    g_dump_items.clear();
+    std::fprintf(stderr, "[texdump] wrote %u textures, %u extra-palette variants\n", wrote, extras);
+}
 void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
     post::drain();
     const bool diagnose = readback_log_enabled();
@@ -4146,7 +4261,7 @@ bool init(Mode m) {
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     init_tex_overrides();
     const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0);
-    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (g_tex_overrides_enabled ? WGPUBufferUsage_CopyDst : 0);
+    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | ((g_tex_overrides_enabled || dump_enabled()) ? WGPUBufferUsage_CopyDst : 0) | (dump_enabled() ? WGPUBufferUsage_CopySrc : 0);
     g_decoded = make_buffer(decoded_words * 4, decoded_usage);  // the kept textures, then this submit's pictures (plus override space only when PS2_TEX_OVERRIDES is on)
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches

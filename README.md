@@ -38,3 +38,12 @@ In the game: F1 quick menu, F5 quick save, F8 quick load, F11 full screen.
 - Built on [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) (MIT, with Samir Nuri). See `LICENSE` and `NOTICE.md`.
 - This repository contains tooling, configs, patches and our own interface only. All artwork in the app is original and drawn in code.
 - Ben 10 and related names belong to their respective owners.
+
+## Version 1.0.1
+
+- **Picture:** two looks, Native (the game's own picture, the default) and Enhanced (sharpening and smoother edges), and an inner resolution of 1x to 4x. 2x is a good balance on a mid-range card. 3x and 4x cost a lot of graphics power, and the look has no effect at 3x and above. Vulkan is now the default graphics backend.
+- **RecompLauncher:** this release works with RecompLauncher (Easy Setup takes your disc, and Resolution, Picture look and Text and menus are in its settings). The first Play opens our menu, where you press COMPILE GAME to build your game on your own PC. Under RecompLauncher your saves and key settings live in the Saves folder next to the app. Without it they stay in Documents\Guardian of the Globe\Saves.
+- **Offline:** the build tools come in the toolpack folder, nothing is downloaded.
+- **Texture overrides (developer feature):** the runner can load replacement textures from a folder (PS2_TEX_OVERRIDES) and can record the game's textures (PS2_TEX_DUMP). Both are off by default, and no textures are included in this project.
+
+Bring your own game: this project contains no game files. It is unofficial and not affiliated with the owners of Ben 10.

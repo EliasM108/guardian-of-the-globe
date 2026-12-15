@@ -83,3 +83,5 @@ settings.json
 /toolpack.*
 /toolpack/toolpack.zip
 /toolpack/*.tmp
+
+/Saves/

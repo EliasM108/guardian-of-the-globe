@@ -109,10 +109,10 @@ constexpr const char *kFont[95] = {
 
 // Guardian of the Globe: a minimal menu. The other commands (look, scale, sharp_2d, keys, change_keys) still exist in the code
 // but are not listed, so the window never gets them from the menu. Keys: edit keys.ini.
-constexpr int kEntries = 6;
-constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command::load, Command::fullscreen, Command::change_keys, Command::quit};
+constexpr int kEntries = 9;
+constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command::load, Command::look, Command::scale, Command::sharp_2d, Command::fullscreen, Command::change_keys, Command::quit};
 // the program's key for the same thing, shown dim at the right end of the entry
-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F11", "", ""};
+constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "F11", "", ""};
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 constexpr int kKeysPageChars = 58;
 
@@ -147,7 +147,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
     case Command::resume: return "Resume";
     case Command::save: return "Quick save";
     case Command::load: return "Quick load";
-    case Command::look: return "Picture look:  < " + v.look + " >";
+    case Command::look: return v.scale_now >= 3 ? std::string("Picture look:  available at lower resolution") : "Picture look:  < " + v.look + " >";
     case Command::scale: {
         const char *label = v.scale_next == 1 ? "1x (480p)" : v.scale_next == 2 ? "2x (720p)" : v.scale_next == 3 ? "3x (1080p)" : "4x (4K)";
         return std::string("Resolution:  < ") + label + " >";

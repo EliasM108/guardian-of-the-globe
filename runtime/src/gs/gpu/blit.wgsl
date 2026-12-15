@@ -138,8 +138,9 @@ fn sharp_scene(uv: vec2<f32>, edges: bool) -> vec3<f32> {
     let mn = min(min(min(n, s), min(w, e)), c);
     let mx = max(max(max(n, s), max(w, e)), c);
     let amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3<f32>(0.0001)), vec3<f32>(0.0), vec3<f32>(1.0)));
-    let k = -amp * SHARPNESS;
-    let sharp = (c + (n + s + w + e) * k) / (1.0 + 4.0 * k);
+    let k = -amp * select(SHARPNESS, 0.20, (blit.options & 8u) != 0u);
+    var sharp = (c + (n + s + w + e) * k) / (1.0 + 4.0 * k);
+    if ((blit.options & 16u) != 0u) { sharp = clamp(sharp + (c - (n + s + w + e) * 0.25) * 1.5, mn - vec3<f32>(0.06), mx + vec3<f32>(0.06)); }
     if (!edges) { return sharp; }
     // edge_aa's source pixel (the one uv falls in) is the block's (1, 1) or (2, 2) or a mix of the two per axis
     let at = vec2<i32>(floor(uv * size));
@@ -187,7 +188,7 @@ fn edge_tail(uv: vec2<f32>, center: vec3<f32>, nw: f32, ne: f32, sw: f32, se: f3
     let texel_step = 1.0 / vec2<f32>(f32(blit.width), f32(blit.height));
     let low = min(m, min(min(nw, ne), min(sw, se)));
     let high = max(m, max(max(nw, ne), max(sw, se)));
-    if (high - low < max(0.0312, high * 0.125)) { return center; }
+    if (high - low < select(max(0.0312, high * 0.125), max(0.02, high * 0.08), (blit.options & 16u) != 0u)) { return center; }
     var direction = vec2<f32>(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
     let reduce = max((nw + ne + sw + se) * 0.03125, 0.0078125);
     // The dotted noise the first version left along hard edges (health bar ends, text) came from here: an edge that is nearly

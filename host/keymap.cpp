@@ -121,12 +121,12 @@ bool lookup(const std::string &text, int &input) {
 const char *action_name(int action) { return kInfo[action].name; }
 
 const char *look_name(int look) {
-    static const char *const names[kLookCount] = {"Crisp", "Crisp + smooth edges", "Soft", "Soft + smooth edges", "Sharp", "Sharp + smooth edges"};
+    static const char *const names[kLookCount] = {"Native", "Enhanced"};
     return names[look < 0 || look >= kLookCount ? 0 : look];
 }
 
 const char *look_word(int look) {
-    static const char *const words[kLookCount] = {"crisp", "crisp_edges", "soft", "soft_edges", "sharp", "sharp_edges"};
+    static const char *const words[kLookCount] = {"native", "enhanced"};
     return words[look < 0 || look >= kLookCount ? 0 : look];
 }
 

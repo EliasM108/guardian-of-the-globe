@@ -277,7 +277,7 @@ namespace Gotg
             {
                 Item tb = Add(ti[i], tn[i], -1, x + i * (90f + 40f / 3f), ty, 90f, 28f, false);
                 tb.Active = (i == stab);
-                if (i == 1) { tb.Enabled = false; tb.Hint = "Not yet fully implemented"; }
+                // graphics tab enabled
             }
             float y = ty + 28f + 14f;
             if (stab == 0)
@@ -301,7 +301,7 @@ namespace Gotg
                 d.Options = new string[] { "AUTOMATIC", "PAL 50 HZ", "NTSC 60 HZ" };
                 d.Index = (setRegion == "pal") ? 1 : ((setRegion == "ntsc") ? 2 : 0); y += step;
                 Item lk = Add("g_look", "PICTURE LOOK", -1, x, y, w, h, false);
-                lk.Kind = 2; lk.Options = LookLabels; lk.Index = Math.Max(0, Array.IndexOf(LookWords, gLook)); y += step;
+                lk.Kind = 2; lk.Options = LookLabels; lk.Index = Math.Max(0, Array.IndexOf(LookWords, gLook)); if (gScale >= 3) { lk.Enabled = false; lk.Hint = "No visible effect at 3X and above"; } y += step;
                 Item sc = Add("g_scale", "RESOLUTION", -1, x, y, w, h, false);
                 sc.Kind = 2; sc.Options = ScaleLabels; sc.Index = Math.Max(0, Math.Min(3, gScale - 1)); y += step;
                 Item sh = Add("g_sharp", "TEXT AND MENUS", -1, x, y, w, h, false);
@@ -328,7 +328,7 @@ namespace Gotg
         // picture look, inner resolution and 2D sharpness live in keys.ini (the runner reads them, and its F2 key writes the look there too)
         private void ReadGfx()
         {
-            gLook = "sharp_edges"; gSharp = "sharp"; gScale = 1;
+            gLook = "native"; gSharp = "sharp"; gScale = 1;
             string path = CtlFile("keys.ini");
             if (path == null || !System.IO.File.Exists(path)) return;
             try
@@ -391,7 +391,7 @@ namespace Gotg
                 if (tp != null) tp.Index = TemplateIndex();
             }
             else if (id == "g_look") { gLook = LookWords[it.Index]; KeysSet("look", gLook); }
-            else if (id == "g_scale") { gScale = it.Index + 1; KeysSet("scale", gScale.ToString()); ShowNotice("Resolution is used when the game starts."); }
+            else if (id == "g_scale") { gScale = it.Index + 1; KeysSet("scale", gScale.ToString()); ShowNotice("Resolution is used when the game starts."); Item glk = FindItem("g_look"); if (glk != null) { glk.Enabled = gScale < 3; glk.Hint = gScale < 3 ? "" : "No visible effect at 3X and above"; } }
             else if (id == "g_sharp") { gSharp = SharpWords[it.Index]; KeysSet("sharp_2d", gSharp); ShowNotice("Used when the game starts."); }
             else
             {
@@ -979,10 +979,10 @@ namespace Gotg
         private string gLook = "sharp_edges", gSharp = "sharp";
         private int gScale = 1;
         private const float CapSeconds = 5.5f;
-        private static readonly string[] LookWords = new string[] { "sharp_edges", "sharp", "crisp_edges", "crisp", "soft_edges", "soft" };
-        private static readonly string[] LookLabels = new string[] { "SHARP + EDGES", "SHARP", "CRISP + EDGES", "CRISP", "SOFT + EDGES", "SOFT" };
+        private static readonly string[] LookWords = new string[] { "native", "enhanced" };
+        private static readonly string[] LookLabels = new string[] { "NATIVE", "ENHANCED" };
         private static readonly string[] SharpWords = new string[] { "soft", "sharp", "sharpest" };
-        private static readonly string[] ScaleLabels = new string[] { "1X  (NATIVE)", "2X", "3X", "4X" };
+        private static readonly string[] ScaleLabels = new string[] { "1X  (NATIVE)", "2X", "3X", "4X (HEAVY)" };
         private bool aMute;
         private DateTime capStart = DateTime.MinValue;
         private string[] padMap = new string[] { "cross", "circle", "square", "triangle", "l1", "r1" };

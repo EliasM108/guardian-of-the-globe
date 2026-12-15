@@ -412,7 +412,7 @@ function Save-Settings($s) { try { ($s | ConvertTo-Json) | Set-Content -LiteralP
 function Get-SaveDir {
     $d = ''
     try { $d = [string](Get-Settings).SaveDir } catch { }
-    if (-not $d) { $d = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Guardian of the Globe\Saves' }
+    if (-not $d -and $env:RECOMPLAUNCHER -eq '1') { $d = Join-Path $Root 'Saves' }; if (-not $d) { $d = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Guardian of the Globe\Saves' }
     $d
 }
 # The player's saves (memory card, quick saves F5/F8, keys.ini, logs) live in the save folder, one subfolder per game. A card that an
@@ -446,7 +446,7 @@ function Get-PlayCommand([string]$name) {
     if ([int]$set.Language -gt 0) { $arguments += (' --language {0}' -f [int]$set.Language) }
     if ($set.Region -eq 'pal') { $arguments += ' --pal' } elseif ($set.Region -eq 'ntsc') { $arguments += ' --ntsc' }
     $ctlDir = Get-SaveDir
-    $env:PS2_KEYS = (Join-Path $ctlDir 'keys.ini'); $env:PS2_PAD_INI = (Join-Path $ctlDir 'pad.ini'); $env:PS2_AUDIO_INI = (Join-Path $ctlDir 'audio.ini')
+    if (-not $env:PS2_GPU_BACKEND) { $env:PS2_GPU_BACKEND = 'vulkan' }; $tp = Join-Path (Join-Path $GamesDir $name) 'texpack'; if (Test-Path -LiteralPath (Join-Path $tp 'textures_index.tsv')) { $env:PS2_TEX_OVERRIDES = $tp; $env:PS2_TEX_OVERRIDE_ALL = '1' } else { Remove-Item Env:PS2_TEX_OVERRIDES -ErrorAction SilentlyContinue; Remove-Item Env:PS2_TEX_OVERRIDE_ALL -ErrorAction SilentlyContinue }; $env:PS2_KEYS = (Join-Path $ctlDir 'keys.ini'); $env:PS2_PAD_INI = (Join-Path $ctlDir 'pad.ini'); $env:PS2_AUDIO_INI = (Join-Path $ctlDir 'audio.ini')
     $saveHere = Get-GameSaveDir $name
     $arguments += ' --memcard "{0}" --quick-dir "{1}"' -f (Join-Path $saveHere "$name.ps2"), $saveHere
     @{ Exe = $exe; Elf = $elf; Iso = $iso; Card = (Join-Path $saveHere "$name.ps2"); Dir = (Join-Path $GamesDir $name); Arguments = $arguments }
@@ -1646,7 +1646,7 @@ function Invoke-Click($ctl) {
 }
 function Get-KnownDisc {
     $s = Get-Settings
-    $p = [string]$s.DiscPath
+    $ed = [string]$env:PS2APP_DISC; if ($ed -and (Test-Path -LiteralPath $ed -PathType Leaf)) { $script:discCache = $ed; return $ed }; $p = [string]$s.DiscPath
     if ($p -and (Test-Path -LiteralPath $p)) { return $p }; if ($script:discCache -and (Test-Path -LiteralPath $script:discCache)) { return $script:discCache }
     foreach ($bg in @(Get-BuiltGames)) {
         try { $q = Resolve-AppPath ([string]$bg.iso); if ($q -and (Test-Path -LiteralPath $q)) { $script:discCache = $q; return $q } } catch { }

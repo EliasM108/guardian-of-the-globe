@@ -22,7 +22,7 @@ internal static class Launcher
         string ps = Path.Combine(win, @"System32\WindowsPowerShell\v1.0\powershell.exe");
         ProcessStartInfo psi = new ProcessStartInfo(ps, "-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"");
         psi.WorkingDirectory = dir;
-        psi.UseShellExecute = false;
+        psi.UseShellExecute = false; for (int i = 0; i < args.Length; i++) { string a = args[i]; string v = null; if (a.StartsWith("--disc=")) v = a.Substring(7); else if (a == "--disc" && i + 1 < args.Length) v = args[i + 1]; if (!string.IsNullOrEmpty(v)) psi.EnvironmentVariables["PS2APP_DISC"] = v; }
         psi.CreateNoWindow = true;
         psi.RedirectStandardError = true;
         StringBuilder err = new StringBuilder();

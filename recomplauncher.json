@@ -1,0 +1,65 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Guardian of the Globe",
+  "repo": "EliasM108/guardian-of-the-globe",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso) of Ben 10: Protector of Earth, USA (SLUS-21661) or Europe (SLES-54951).",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "ids": ["SLUS-21661", "SLES-54951", "SLUS_216.61", "SLES_549.51"] }
+    }
+  ],
+  "start": {
+    "program": ["Guardian of the Globe.exe"],
+    "args": ["--disc={input:game}"]
+  },
+  "saves": ["{install}/Saves"],
+  "folders": {
+    "saves": [{ "path": "{install}/Saves" }]
+  },
+  "config": [
+    {
+      "id": "keys",
+      "format": "ini",
+      "file": [{ "path": "{install}/Saves/keys.ini" }], "new": { "scale": "1", "look": "native", "sharp_2d": "sharp" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution", "label": "Resolution", "in": "keys",
+      "help": "What the game draws at. 2x with the texture pack is the best balance. 4x needs a strong graphics card.",
+      "choices": [
+        { "label": "1x (480p)", "set": { "scale": "1" } },
+        { "label": "2x (720p)", "set": { "scale": "2" } },
+        { "label": "3x (1080p)", "set": { "scale": "3" } },
+        { "label": "4x (4K, heavy)", "set": { "scale": "4" } }
+      ],
+      "defaults": { "scale": "1" }
+    },
+    {
+      "id": "look", "label": "Picture look", "in": "keys",
+      "help": "Native leaves the picture as the game draws it. Enhanced adds sharpening and smoother edges. It has no effect at 3x and above.",
+      "choices": [
+        { "label": "Native", "set": { "look": "native" } },
+        { "label": "Enhanced", "set": { "look": "enhanced" } }
+      ],
+      "defaults": { "look": "native" }
+    },
+    {
+      "id": "text", "label": "Text and menus", "in": "keys",
+      "help": "How the game's own text and menus are filtered when the resolution is above 1x.",
+      "choices": [
+        { "label": "Soft", "set": { "sharp_2d": "soft" } },
+        { "label": "Sharp", "set": { "sharp_2d": "sharp" } },
+        { "label": "Sharpest", "set": { "sharp_2d": "sharpest" } }
+      ],
+      "defaults": { "sharp_2d": "sharp" }
+    }
+  ],
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "Memory cards, quick saves and your key settings.", "open": "saves" }
+  ],
+  "system": { "windows": { "version": "10" } }
+}
