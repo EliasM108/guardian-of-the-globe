@@ -39,10 +39,10 @@ $out = Join-Path $root 'Guardian of the Globe.exe'
 $src = Join-Path $app 'Launcher.cs'
 $a = @('/nologo', '/target:winexe', '/optimize+', "/out:$out", '/reference:System.Windows.Forms.dll')
 if ($ico -and (Test-Path -LiteralPath $ico)) { $a += "/win32icon:$ico" }
-$a += $src
+$a += "/win32manifest:$(Join-Path $app 'app.manifest')"; $a += $src; $a += (Join-Path $app 'AssemblyInfo.cs')
 $res = & $csc $a 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0 -and $ico) {
-    $a2 = @('/nologo', '/target:winexe', '/optimize+', "/out:$out", '/reference:System.Windows.Forms.dll', $src)
+    $a2 = @('/nologo', '/target:winexe', '/optimize+', "/out:$out", '/reference:System.Windows.Forms.dll', "/win32manifest:$(Join-Path $app 'app.manifest')", $src, (Join-Path $app 'AssemblyInfo.cs'))
     $res = & $csc $a2 2>&1 | Out-String
 }
 if (Test-Path -LiteralPath $out) { "EXE OK: $out" } else { $res; 'EXE FAILED' }
