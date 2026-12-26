@@ -880,6 +880,13 @@ bool kon_late() {
     return on;
 }
 
+// The pause menu's sounds are the game's own samples, read from sound memory. Addresses seen in the EU game: open, move, select, back.
+struct MenuSample {
+    std::uint32_t ssa;
+    std::uint16_t pitch;  // 0 until the game has played it
+};
+MenuSample g_menu_samples[4] = {{0x0FF38u, 0x03AC}, {0x0ACA0u, 0x047B}, {0x0A808u, 0x047B}, {0x0E9A8u, 0x047B}};
+
 void key(Core &k, std::uint32_t mask, bool on) {
     for (int i = 0; i < 24; ++i) {
         if (!(mask & (1u << i))) continue;
@@ -888,6 +895,11 @@ void key(Core &k, std::uint32_t mask, bool on) {
             std::fprintf(stderr, "[kon] %.4f s core %d voice %d %s (pending %d phase %d env %d end %d ssa 0x%05X)\n", trace_time(), static_cast<int>(&k - g_cores), i,
                          on ? "on" : "off", v.key_on ? 1 : 0, static_cast<int>(v.phase), v.env.level, v.end ? 1 : 0, v.ssa);
         if (on) {
+            for (MenuSample &m : g_menu_samples)
+                if (m.ssa == v.ssa && m.pitch != v.pitch) {
+                    m.pitch = v.pitch;
+                    std::fprintf(stderr, "[snd] learned %05X pitch %04X volume %04X %04X\n", v.ssa, v.pitch, v.voll, v.volr);
+                }
             v.key_on = true;
             if (!kon_late()) key_on(v);
         } else if (v.key_on) v.key_on = false;
@@ -1048,6 +1060,31 @@ void reset() {
 }
 
 void restart_ticks() { g_tick_pending = false; }
+
+bool menu_sample(std::uint32_t ssa, std::vector<std::int16_t> &out, unsigned &pitch) {
+    static const int f0[5] = {0, 60, 115, 98, 122}, f1[5] = {0, 0, -52, -55, -60};
+    pitch = 0x075Au;  // 22050 Hz until the real pitch has been seen
+    for (const MenuSample &m : g_menu_samples)
+        if (m.ssa == ssa && m.pitch) pitch = m.pitch;
+    out.clear();
+    int s1 = 0, s2 = 0;
+    for (std::uint32_t at = ssa; out.size() < 96000; at += 8) {
+        const std::uint16_t head = g_ram[at & kRamMask];
+        const int shift = head & 0xF, filter = std::min((head >> 4) & 0xF, 4);
+        for (int i = 0; i < 28; ++i) {
+            const int nibble = (g_ram[(at + 1 + i / 4) & kRamMask] >> (4 * (i % 4))) & 0xF;
+            int s = static_cast<std::int16_t>(nibble << 12) >> shift;
+            s += (s1 * f0[filter] + s2 * f1[filter] + 32) >> 6;
+            s = std::clamp(s, -32768, 32767);
+            out.push_back(static_cast<std::int16_t>(s));
+            s2 = s1;
+            s1 = s;
+        }
+        if ((head >> 8) & 1u) return true;  // the block that ends the sample
+    }
+    out.clear();  // no end mark: not a sample
+    return false;
+}
 
 std::uint16_t *ram() { return g_ram.data(); }
 

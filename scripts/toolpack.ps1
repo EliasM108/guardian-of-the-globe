@@ -1,3 +1,6 @@
+# Guardian of the Globe - original work. Copyright (c) 2026 EliasM108.
+# Licensed under LICENSE-GOTG.md (not MIT). Official source: https://github.com/EliasM108/guardian-of-the-globe
+# Origin mark: GOTG-ORIGIN-2026-EM108-7f3a91c4
 # Guardian of the Globe - offline build-tools pack. Used by the app; the player never opens this file.
 #   -Extract <pack> [-ForApp]   unpack a pack into this folder (the app does this when a pack is next to it)
 #   -Make [-Source <folder>] [-Out <file>]   build the pack from an installed tools\portable (developer only)

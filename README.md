@@ -47,3 +47,8 @@ In the game: F1 quick menu, F5 quick save, F8 quick load, F11 full screen.
 - **Texture overrides (developer feature):** the runner can load replacement textures from a folder (PS2_TEX_OVERRIDES) and can record the game's textures (PS2_TEX_DUMP). Both are off by default, and no textures are included in this project.
 
 Bring your own game: this project contains no game files. It is unofficial and not affiliated with the owners of Ben 10.
+
+## Official source
+Guardian of the Globe is an independent project by EliasM108, built on the MIT-licensed engine ps2-native-recomp (see NOTICE.md).
+The only official downloads are the releases at https://github.com/EliasM108/guardian-of-the-globe . Copies from anywhere else
+are unofficial and may be modified or unsafe. Our original files are under LICENSE-GOTG.md. No game files are included.

@@ -48,6 +48,7 @@
 #include "keymap.hpp"
 #include <atomic>
 #include "quickmenu.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
@@ -56,6 +57,10 @@
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
+
+namespace ps2::iop::spu2 {
+bool menu_sample(std::uint32_t ssa, std::vector<std::int16_t> &out, unsigned &pitch);
+}
 
 namespace {
 
@@ -278,6 +283,37 @@ bool g_beep_on = true;
 // nothing until its buttons are all let go (the Enter or Cross that chose "Resume" must not reach the game).
 quickmenu::Menu g_menu;
 std::atomic<bool> g_menu_hold{false};
+bool g_row4_active = false, g_row4_confirm = false;
+bool g_page_active = false, g_page_wait_release = false;  // the Pc Options page is open / its opening button is still held
+int g_page_row = 0;
+Uint32 g_page_open = 0;
+int g_pending_row = -1;  // a row of the game's pause menu chosen in our menu (Combo List 1, Return to Map 2)
+bool g_pending_ready = false;
+int g_pending_count = -1, g_pending_dir = 1;
+int g_pending_sent = 0;  // blind presses made
+Uint32 g_pending_blind_since = 0;
+Uint32 g_pending_settle = 0;  // the wanted row has been highlighted since a moment
+bool g_after_drive = false;  // a row of the game's menu was opened from our menu; we wait for the game's pause menu to come back
+Uint32 g_after_drive_at = 0;
+int g_after_drive_row = 0;
+Uint32 g_cross_at = 0;  // when the drive pressed Cross
+bool g_left_menu = false;
+Uint32 g_yes_at = 0;  // Return to Map: when to answer the game's own question with Cross  // the screen that Cross opens has really appeared
+bool g_resume_on_close = false;  // our menu is open over the game's own pause menu: closing it must resume the game
+bool g_hide_native = false;  // the game's own pause menu is kept invisible
+Uint32 g_hide_until = 0, g_ui_restore_at = 0;
+Uint32 g_hold_at = 0;  // when the game is to wait for our menu (a few frames after it opened, so the HUD can disappear)
+bool g_ui_restore = true;  // the HUD panels get their alpha back when our menu closes
+bool g_closing = false;  // our pause page is playing its closing animation
+Uint32 g_close_start = 0;
+const char *g_close_why = "";
+bool g_cover = false;  // our menu stays drawn (opaque) while the game drives its own menu
+Uint32 g_cover_until = 0;
+int g_pending_fix = 0;  // presses corrected while driving the game's menu
+Uint32 g_pending_at = 0, g_pending_step = 0, g_pending_since = 0, g_inject_cross_until = 0, g_inject_down_until = 0, g_inject_up_until = 0;
+bool g_pause_hook_known = false;  // the game is recognised: F1 is its Start button
+Uint32 g_inject_start_until = 0;  // a Start press made by F1 lasts until this time
+bool g_page_in[6] = {};  // this pass: up, down, left, right, Cross, Circle  // the fifth pause row is highlighted / Cross was pressed on it
 std::string g_key_note;  // the keys page's message line: what the last change did
 bool g_menu_redraw = false;  // show the picture again: the panel changed while the game sends none
 quickmenu::Picture g_menu_picture;
@@ -899,6 +935,35 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     }
 }
 
+bool in_level();
+void open_menu(const char *why);
+constexpr std::uint32_t kSndOpen = 0x0FF38u, kSndMove = 0x0ACA0u, kSndSelect = 0x0A808u, kSndBack = 0x0E9A8u;
+// A menu sound on its own audio device, so that it plays while the game is held.
+void play_ui(std::uint32_t ssa) {
+    if (!g_pause_hook_known || g_muted.load()) return;
+    static SDL_AudioDeviceID device = 0;
+    if (!device) {
+        SDL_AudioSpec want{};
+        want.freq = 48000;
+        want.format = AUDIO_S16SYS;
+        want.channels = 1;
+        want.samples = 512;
+        device = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
+        if (!device) return;
+        SDL_PauseAudioDevice(device, 0);
+    }
+    std::vector<std::int16_t> pcm, out;
+    unsigned pitch = 0;
+    if (!ps2::iop::spu2::menu_sample(ssa, pcm, pitch) || pitch == 0) return;
+    const float step = static_cast<float>(pitch) / 4096.0f, gain = static_cast<float>(g_volume.load()) / 100.0f * 0.7f;
+    for (float at = 0.0f; at + 1.0f < static_cast<float>(pcm.size()); at += step) {
+        const std::size_t i = static_cast<std::size_t>(at);
+        const float t = at - static_cast<float>(i);
+        out.push_back(static_cast<std::int16_t>((pcm[i] * (1.0f - t) + pcm[i + 1] * t) * gain));
+    }
+    SDL_ClearQueuedAudio(device);  // quick presses restart the sound
+    SDL_QueueAudio(device, out.data(), static_cast<Uint32>(out.size() * sizeof(std::int16_t)));
+}
 void poll_port(int port) {
     static bool plugged[2] = {};
     SDL_GameController *pad = g_pads[port];
@@ -909,7 +974,11 @@ void poll_port(int port) {
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
-    if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
+    static Uint32 pad_used_at = 0;  // a key that a mapper sends with a controller button must not reach the game too
+    if (port == 0 && pad)
+        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; ++b)
+            if (SDL_GameControllerGetButton(pad, static_cast<SDL_GameControllerButton>(b))) pad_used_at = SDL_GetTicks() | 1;
+    if (port == 0 && !(pad_used_at && SDL_GetTicks() - pad_used_at < 200)) read_keyboard(pressed, lx, ly, rx, ry);
     if (pad) {
         for (const PadBinding &b : kPadButtons)
             if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= g_pad_mask[&b - kPadButtons];
@@ -943,6 +1012,45 @@ void poll_port(int port) {
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
+    if (port == 0 && g_page_active) {
+        // the Pc Options page: the buttons are ours; only Start still reaches the game (it gives the game back)
+        const bool held[6] = {(pressed & kUp) != 0 || ly < 0x30, (pressed & kDown) != 0 || ly > 0xD0, (pressed & kLeft) != 0 || lx < 0x30,
+                              (pressed & kRight) != 0 || lx > 0xD0, (pressed & kCross) != 0, (pressed & kCircle) != 0};
+        static Uint32 held_since[6] = {}, last_fire[6] = {};
+        const Uint32 t = SDL_GetTicks();
+        if (g_page_wait_release) {
+            bool any = false;
+            for (int i = 0; i < 6; ++i) any = any || held[i];
+            if (!any) g_page_wait_release = false;
+            for (int i = 0; i < 6; ++i) held_since[i] = 0;
+        } else {
+            for (int i = 0; i < 6; ++i) {
+                if (!held[i]) {
+                    held_since[i] = 0;
+                    continue;
+                }
+                if (!held_since[i]) {
+                    held_since[i] = t ? t : 1;
+                    last_fire[i] = t;
+                    g_page_in[i] = true;
+                } else if ((i == 2 || i == 3) && t - held_since[i] > 400 && t - last_fire[i] >= 80) {
+                    last_fire[i] = t;
+                    g_page_in[i] = true;
+                }
+            }
+        }
+        pressed = static_cast<std::uint16_t>(pressed & kStart);
+        lx = ly = rx = ry = 0x80;
+        l2 = r2 = 0xFF;
+    }
+    if (port == 0 && g_row4_active && !g_block_input[0]) {
+        static bool was_cross = false;
+        const bool cross = (pressed & kCross) != 0;
+        if (cross && !was_cross) g_row4_confirm = true;
+        was_cross = cross;
+        pressed &= ~kCross;  // the game never sees Cross on the fifth row
+    }
+    if (port == 0 && (pressed & kStart) && !g_block_input[0] && !g_menu.is_open() && in_level()) open_menu("Start");
     if (g_menu.is_open()) g_block_input[port] = true;
     if (g_block_input[port]) {
         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
@@ -952,6 +1060,10 @@ void poll_port(int port) {
     } else {
         rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
     }
+    if (port == 0 && static_cast<Sint32>(g_inject_start_until - SDL_GetTicks()) > 0) pressed |= kStart;
+    if (port == 0 && static_cast<Sint32>(g_inject_cross_until - SDL_GetTicks()) > 0) pressed |= kCross;
+    if (port == 0 && static_cast<Sint32>(g_inject_down_until - SDL_GetTicks()) > 0) pressed |= kDown;
+    if (port == 0 && static_cast<Sint32>(g_inject_up_until - SDL_GetTicks()) > 0) pressed |= kUp;
     static std::uint64_t last[2] = {~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
@@ -1048,6 +1160,12 @@ void menu_paint(bool show_again = true) {
         v.sharp_next = g_sharp_next;
         v.sharp_locked = g_sharp_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+        v.volume = g_volume.load();
+        v.muted = g_muted.load();
+        v.title_fade = std::min(1.0f, static_cast<float>(SDL_GetTicks() - g_menu_opened_ticks) / 1500.0f);
+        v.open_ms = static_cast<int>(SDL_GetTicks() - g_menu_opened_ticks);
+        v.cover = false;  // the game's own menu is hidden now: our box keeps its transparency
+        v.close_ms = g_closing ? static_cast<int>(SDL_GetTicks() - g_close_start) : -1;
         if (g_menu.on_keys_page()) {
             if (g_menu.on_pad_page()) { for (int a = 0; a < 6; ++a) v.key_rows.push_back({kPadActLabel[a], pad_holder_text(kPadActMask[a])}); }
             else for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
@@ -1104,14 +1222,21 @@ void menu_show_again() {
     SDL_RenderPresent(g_renderer);
 }
 
+void ui_hide_begin();
+void ui_hide_end();
+void ui_hide_tick();
+void ui_restore_new_panels();
 void open_menu(const char *why) {
+    play_ui(kSndOpen);
     if (g_menu.is_open()) return;
     reload_keys_if_changed();
     g_note_text.clear();
     g_key_note.clear();
     g_menu.open();
     g_menu.set_key_rows(keymap::kChangeableCount);
-    g_menu_hold.store(true, std::memory_order_release);
+    if (g_pause_hook_known) g_hold_at = SDL_GetTicks() + 110;  // the game draws a few frames without the HUD, then waits
+    else g_menu_hold.store(true, std::memory_order_release);
+    ui_hide_begin();
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
     SDL_ShowCursor(SDL_ENABLE);
@@ -1131,10 +1256,60 @@ void close_menu(const char *why) {
     SDL_ShowCursor(SDL_DISABLE);
     apply_mouse_mode();
     std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
+    ui_hide_end();
+    if (g_resume_on_close) {  // our menu was open over the game's own pause menu: the game gets its Start and resumes
+        g_resume_on_close = false;
+        g_inject_start_until = SDL_GetTicks() + 120;
+        g_hide_until = SDL_GetTicks() + 900;
+    }
     g_menu_hold.store(false, std::memory_order_release);
 }
 
 void close_menu_if_open(const char *why) { close_menu(why); }
+// Our pause page closes like the game's pause menu: the rows go, the frame wraps to a thin strip and slides out to the left (700 ms), then the
+// game goes on. Used by Keep Playing, Esc / Circle, Start, the Guide button and the menu key; everything else closes at once.
+void leave_menu(const char *why) {
+    if (!g_menu.is_open() || g_closing) return;
+    if (!g_menu.on_pause_page()) {
+        close_menu(why);
+        return;
+    }
+    g_closing = true;
+    g_close_start = SDL_GetTicks();
+    g_close_why = why;
+    menu_paint();
+}
+void closing_tick() {
+    if (g_hold_at) {  // the game runs a few frames without the HUD, then waits for our menu
+        if (!g_menu.is_open()) g_hold_at = 0;
+        else if (static_cast<Sint32>(SDL_GetTicks() - g_hold_at) >= 0) {
+            g_hold_at = 0;
+            g_menu_hold.store(true, std::memory_order_release);
+        }
+    }
+    if (g_ui_restore_at && static_cast<Sint32>(SDL_GetTicks() - g_ui_restore_at) >= 0) {
+        g_ui_restore_at = 0;
+        ui_restore_new_panels();
+    }
+    if (g_hide_until && static_cast<Sint32>(SDL_GetTicks() - g_hide_until) >= 0) {
+        g_hide_until = 0;
+        g_hide_native = false;
+    }
+    ui_hide_tick();
+    static Uint32 last_credit_paint = 0;  // the credit text is animated: the pause page is redrawn about 16 times a second
+    if (!g_closing && g_menu.is_open() && g_menu.on_pause_page() && SDL_GetTicks() - last_credit_paint > 60) {
+        last_credit_paint = SDL_GetTicks();
+        menu_paint();
+    }
+    if (g_closing && !g_menu.is_open()) g_closing = false;
+    if (!g_closing) return;
+    if (SDL_GetTicks() - g_close_start >= 720) {
+        g_closing = false;
+        close_menu(g_close_why);
+    } else {
+        menu_paint();
+    }
+}
 
 void set_notice(const std::string &text) {
     g_notice_text = text;
@@ -1252,7 +1427,11 @@ bool capture_event(const SDL_Event &e) {
 }
 
 // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
+void volume_key(int direction);
+void open_native_row(int row);
+void begin_drive(int row);
 void menu_command(quickmenu::Command c, int step) {
+    std::fprintf(stderr, "[menu] command %d (step %d) on row %d\n", static_cast<int>(c), step, g_menu.key_row());
     using quickmenu::Command;
     switch (c) {
     case Command::none: menu_paint(); return;  // (Quit asked once: the entry shows the question)
@@ -1288,6 +1467,11 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
         break;
     case Command::fullscreen: toggle_fullscreen(); break;
+    case Command::volume: volume_key(step); break;
+    case Command::keep_playing: leave_menu("Keep Playing"); return;
+    case Command::combo_list: begin_drive(1); return;
+    case Command::return_to_map: begin_drive(2); return;
+    case Command::open_options: g_key_note.clear(); break;  // (the menu has switched to its options page)
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_tab:
         g_menu.toggle_pad();
@@ -1355,11 +1539,53 @@ bool menu_pointer_select() {
     return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
 }
 
+bool g_pause_now = false;  // the game's own pause menu is open (pause_watch)
+
+// Our menu selects with the pad button that pad.ini makes Cross, and goes back with the one it makes Circle.
+int menu_button(int b) {
+    int cross = -1, circle = -1;
+    for (std::size_t i = 0; i < kPadCount; ++i) {
+        if (g_pad_mask[i] == kCross) cross = kPadButtons[i].button;
+        if (g_pad_mask[i] == kCircle) circle = kPadButtons[i].button;
+    }
+    int out = b;
+    if (g_menu.on_confirm_page())
+        for (std::size_t i = 0; i < kPadCount; ++i)
+            if (g_pad_mask[i] == kTriangle && kPadButtons[i].button == b) return SDL_CONTROLLER_BUTTON_B;
+    if (b == cross) out = SDL_CONTROLLER_BUTTON_A;
+    else if (b == circle) out = SDL_CONTROLLER_BUTTON_B;
+    else if ((b == SDL_CONTROLLER_BUTTON_A && cross >= 0) || (b == SDL_CONTROLLER_BUTTON_B && circle >= 0)) out = -1;
+    const char *name = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(b));
+    std::fprintf(stderr, "[menu] pad button %s: %s\n", name ? name : "?",
+                 out == SDL_CONTROLLER_BUTTON_A ? "select" : out == SDL_CONTROLLER_BUTTON_B ? "back" : "other");
+    return out;
+}
+
+// Left and right stop at the last value instead of going round (Enter and a click on the right half still go round).
+bool at_end(quickmenu::Command c, int step) {
+    using quickmenu::Command;
+    if (c == Command::look) return g_look + step < 0 || g_look + step >= keymap::kLookCount;
+    if (c == Command::scale) {
+        const int v = static_cast<int>(ps2::video_scale()) + step;
+        return v < 1 || v > 4;
+    }
+    if (c == Command::sharp_2d) return g_sharp_next + step < 0 || g_sharp_next + step > 2;
+    return false;
+}
+
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
 bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
     if (!g_menu.is_open()) {
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE && in_level()) {
+            open_menu("Esc");
+            return true;
+        }
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
+            if (g_pause_hook_known && !(SDL_GetModState() & KMOD_SHIFT) && !in_level()) {
+                g_inject_start_until = SDL_GetTicks() + 120;  // F1 is the game's Start button here; Shift+F1 opens the quick menu
+                return true;
+            }
             open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
             return true;
         }
@@ -1375,22 +1601,48 @@ bool menu_event(const SDL_Event &e) {
         }
         return false;
     }
-    const auto side = [](int step) { menu_command(g_menu.side(), step); };
+    const auto side = [](int step) {
+        static Uint32 at = 0;
+        static int was = 0;
+        const Uint32 t = SDL_GetTicks();
+        if (step == was && t - at < 90) return;
+        at = t;
+        was = step;
+        if (!at_end(g_menu.side(), step)) play_ui(kSndMove), menu_command(g_menu.side(), step);
+    };
     const auto move = [](int step) {
+        static Uint32 at = 0;
+        static int was = 0;
+        const Uint32 t = SDL_GetTicks();
+        if (step == was && t - at < 90) return;
+        at = t;
+        was = step;
         g_menu.move(step);
+        play_ui(kSndMove);
         menu_paint();
     };
     // Esc, Circle, the right mouse button: one page back on the keys page, else the menu closes
     const auto back = [](const char *why) {
+        play_ui(kSndBack);
         if (g_menu.back()) menu_paint();
-        else close_menu(why);
+        else leave_menu(why);
     };
+    if (g_menu.on_loading_page() && (e.type == SDL_KEYDOWN || e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_MOUSEBUTTONDOWN)) return true;
+    static Uint32 pad_at = 0;
+    if (e.type == SDL_CONTROLLERBUTTONDOWN) pad_at = SDL_GetTicks() | 1;
+    else if (e.type == SDL_KEYDOWN && pad_at && SDL_GetTicks() - pad_at < 150) {
+        std::fprintf(stderr, "[menu] key %s ignored: it came with a controller button\n", SDL_GetScancodeName(e.key.keysym.scancode));
+        return true;
+    }
+    if (g_closing && (e.type == SDL_KEYDOWN || e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_MOUSEBUTTONDOWN)) return true;
+    if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_KEYDOWN && !e.key.repeat))
+        std::fprintf(stderr, "[menu] input type 0x%X (row %d)\n", e.type, g_menu.key_row());
     if (g_menu.capturing()) return capture_event(e);
     switch (e.type) {
     case SDL_KEYDOWN: {
         const SDL_Scancode k = e.key.keysym.scancode;
         if (!e.key.repeat && is_menu_key(k)) {
-            close_menu("its key");
+            leave_menu("its key");
             return true;
         }
         switch (k) {
@@ -1399,7 +1651,7 @@ bool menu_event(const SDL_Event &e) {
         case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: side(-1); break;
         case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: side(1); break;
         case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:
-            if (!e.key.repeat) menu_command(g_menu.choose(), 1);
+            if (!e.key.repeat) play_ui(kSndSelect), menu_command(g_menu.choose(), 1);
             break;
         case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE:
             if (!e.key.repeat) back(k == SDL_SCANCODE_ESCAPE ? "Esc" : "Backspace");
@@ -1426,15 +1678,15 @@ bool menu_event(const SDL_Event &e) {
     }
     case SDL_KEYUP: return true;
     case SDL_CONTROLLERBUTTONDOWN:
-        switch (e.cbutton.button) {
+        switch (menu_button(e.cbutton.button)) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move(1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: side(1); break;
-        case SDL_CONTROLLER_BUTTON_A: menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
+        case SDL_CONTROLLER_BUTTON_A: play_ui(kSndSelect), menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
         case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
-        case SDL_CONTROLLER_BUTTON_GUIDE: close_menu("the Guide button"); break;
-        case SDL_CONTROLLER_BUTTON_START: close_menu("Start"); break;
+        case SDL_CONTROLLER_BUTTON_GUIDE: leave_menu("the Guide button"); break;
+        case SDL_CONTROLLER_BUTTON_START: leave_menu("Start"); break;
         default: break;
         }
         return true;
@@ -1449,11 +1701,29 @@ bool menu_event(const SDL_Event &e) {
         }
         return true;
     case SDL_MOUSEMOTION:
-        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select()) menu_paint();  // only a pointer that moved (not one that the window moved under)
+        if (e.motion.xrel || e.motion.yrel) {
+            const int before = g_menu.key_row();
+            if (menu_pointer_select()) {
+                if (g_menu.key_row() != before) play_ui(kSndMove);
+                menu_paint();
+            }
+        }  // only a pointer that moved (not one that the window moved under)
         return true;
     case SDL_MOUSEBUTTONDOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select()) menu_command(g_menu.choose(), 1);
-        else if (e.button.button == SDL_BUTTON_RIGHT) back("the right mouse button");
+        if (e.button.button == SDL_BUTTON_LEFT) {
+            const bool hit = menu_pointer_select();
+            int mx = 0, ww = 1;
+            SDL_GetMouseState(&mx, nullptr);
+            SDL_GetWindowSize(g_window, &ww, nullptr);
+            std::fprintf(stderr, "[menu] input click x %d of %d: %s, row %d\n", mx, ww, hit ? "hit" : "miss", g_menu.key_row());
+            if (hit) {
+                menu_paint();  // the arrows' places belong to the row that is now highlighted
+                int pw = 0, ph = 0;
+                window_pixels(pw, ph);
+                const int step = g_menu.step_at(mx * pw / std::max(ww, 1));  // the drawn "<" lowers a value
+                if (step > 0 || !at_end(g_menu.side(), step)) play_ui(kSndSelect), menu_command(g_menu.choose(), step);
+            }
+        } else if (e.button.button == SDL_BUTTON_RIGHT) back("the right mouse button");
         return true;
     case SDL_MOUSEBUTTONUP: return true;
     case SDL_MOUSEWHEEL:
@@ -1511,6 +1781,576 @@ struct EventTimer {
         if (ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] handling the event of type 0x%x took %.1f ms%s", type, ms, "\n");
     }
 };
+
+// Guardian of the Globe: the game's own pause flag, a word in guest RAM that is 1 while the game's pause menu is open.
+// The address belongs to one build of the game, so the game is recognised by its code first (a function prologue that sits
+// 8 bytes apart in the USA and EU programs). PS2_PAUSE_FLAG=<hex address> overrides it. An unknown game just gets no hook.
+std::uint32_t pause_word(std::uint32_t a) {
+    const std::uint8_t *p = ps2::g_ram + a;
+    return static_cast<std::uint32_t>(p[0]) | static_cast<std::uint32_t>(p[1]) << 8 | static_cast<std::uint32_t>(p[2]) << 16 | static_cast<std::uint32_t>(p[3]) << 24;
+}
+// Experiment: PS2_PAUSE_CLEAR=266940,266990 zeroes those guest words (list heads of the game's pause menu) on every pass while
+// the game's pause menu is open, so the game stops drawing what hangs off them. Off without the variable.
+void pause_clear_lists() {
+    static std::vector<std::uint32_t> list;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        const std::string env = ps2::os::env("PS2_PAUSE_CLEAR");
+        std::uint32_t v = 0;
+        bool any = false;
+        for (std::size_t i = 0; i <= env.size(); ++i) {
+            const char ch = i < env.size() ? env[i] : ',';
+            const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+            if (d >= 0) {
+                v = v * 16 + static_cast<std::uint32_t>(d);
+                any = true;
+            } else {
+                if (any) list.push_back(v);
+                v = 0;
+                any = false;
+            }
+        }
+        if (!list.empty()) std::fprintf(stderr, "[pause] PS2_PAUSE_CLEAR: %zu words are zeroed while the game is paused\n", list.size());
+    }
+    for (std::uint32_t a : list) {
+        std::uint8_t *p = ps2::g_ram + a;
+        p[0] = p[1] = p[2] = p[3] = 0;
+    }
+}
+// Guardian of the Globe (EU for now): a fifth row "Pc Options" in the game's own pause menu. It is a widget record like the four
+// of the game (header of 0x2C bytes, then the text), linked at the end of the rows list, so the game draws it with its own font.
+// The game's cursor has 8 slots and skips the empty ones: Down on the last row wraps to the first (and Up on the first goes to the
+// last); we turn those two wraps into a step to slot 4. Cross on slot 4 opens our menu and never reaches the game.
+void pause_write(std::uint32_t a, std::uint32_t v) {
+    std::uint8_t *p = ps2::g_ram + a;
+    p[0] = static_cast<std::uint8_t>(v);
+    p[1] = static_cast<std::uint8_t>(v >> 8);
+    p[2] = static_cast<std::uint8_t>(v >> 16);
+    p[3] = static_cast<std::uint8_t>(v >> 24);
+}
+std::uint32_t pause_bits(float f) {
+    union {
+        float f;
+        std::uint32_t u;
+    } x;
+    x.f = f;
+    return x.u;
+}
+float pause_float(std::uint32_t a) {
+    union {
+        std::uint32_t u;
+        float f;
+    } x;
+    x.u = pause_word(a);
+    return x.f;
+}
+// The "Pc Options" page: our own rows in the look of the game's pause menu. While it is open the game's rows list and title list
+// point at records of ours (the game draws them with its own font, on its own frame); the game gets no buttons except Start (which
+// still gives the game back); poll_port reads the buttons into g_page_in and page_update acts on them.
+constexpr std::uint32_t kPageRows = 0x266940, kPageTitle = 0x266990, kTitleRec = 0x281B88, kPageBase = 0x281CE0, kFifthRow = 0x281CA4;
+float page_x(const char *t, float scale) {
+    int n = 0;
+    while (t[n]) ++n;
+    return 320.0f - 4.67f * scale * static_cast<float>(n);
+}
+void page_text(std::uint32_t rec, const char *t) {
+    std::uint32_t i = 0;
+    for (; t[i]; ++i) ps2::g_ram[rec + 0x2C + i] = static_cast<std::uint8_t>(t[i]);
+    do {
+        ps2::g_ram[rec + 0x2C + i] = 0;
+        ++i;
+    } while (i % 4);
+}
+std::uint32_t g_page_rows_head = 0x281C70u, g_page_title_head = 0x281B88u;
+void page_header(std::uint32_t rec, std::uint32_t prev, float x, float y, float scale, std::uint32_t color) {
+    for (std::uint32_t i = 0; i < 0x2C; i += 4) pause_write(rec + i, pause_word(g_page_rows_head + i));
+    pause_write(rec + 0x00, prev);
+    pause_write(rec + 0x04, pause_bits(x));
+    pause_write(rec + 0x08, pause_bits(y));
+    pause_write(rec + 0x0C, pause_bits(scale));
+    pause_write(rec + 0x28, color);
+}
+void page_exit() {
+    pause_write(kPageRows, g_page_rows_head);
+    pause_write(kPageTitle, g_page_title_head);
+    g_page_active = false;
+    g_block_input[0] = true;  // the button that closed the page must not reach the game
+}
+void page_update() {
+    constexpr int kRows = 4;
+    bool in[6];
+    for (int i = 0; i < 6; ++i) {
+        in[i] = g_page_in[i];
+        g_page_in[i] = false;
+    }
+    if (in[5]) {
+        page_exit();
+        return;
+    }
+    if (in[0]) g_page_row = (g_page_row + kRows - 1) % kRows;
+    if (in[1]) g_page_row = (g_page_row + 1) % kRows;
+    const int step = in[3] ? 1 : in[2] ? -1 : 0;
+    if (in[4] || step) {
+        switch (g_page_row) {
+        case 0: volume_key(in[4] ? 0 : step); break;
+        case 1: toggle_fullscreen(); break;
+        case 2: menu_command(quickmenu::Command::scale, step ? step : 1); break;
+        default:
+            if (in[4]) {
+                page_exit();
+                return;
+            }
+            break;
+        }
+    }
+    char t[kRows][32];
+    if (g_muted.load()) std::snprintf(t[0], sizeof t[0], "Volume Off");
+    else std::snprintf(t[0], sizeof t[0], "Volume %d", g_volume.load());
+    const bool full = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
+    std::snprintf(t[1], sizeof t[1], "Full Screen %s", full ? "On" : "Off");
+    std::snprintf(t[2], sizeof t[2], "Resolution %dx", static_cast<int>(ps2::video_scale()));
+    std::snprintf(t[3], sizeof t[3], "Back");
+    std::uint32_t prev = 0;
+    for (int i = 0; i < kRows; ++i) {
+        const std::uint32_t rec = kPageBase + 0x40 + static_cast<std::uint32_t>(i) * 0x50;
+        const bool lit = i == g_page_row;
+        const float scale = lit ? 1.375f : 1.1f;
+        page_header(rec, prev, page_x(t[i], scale), 108.1f + 33.35f * static_cast<float>(i) - (lit ? 3.3f : 0.0f), scale, lit ? 0x80008080u : 0x80808080u);
+        page_text(rec, t[i]);
+        prev = rec;
+    }
+    // the title: the game's own title record as the template, our text, fading in over 1.5 s
+    for (std::uint32_t i = 0; i < 0x2C; i += 4) pause_write(kPageBase + i, pause_word(g_page_title_head + i));
+    const float fade = std::min(1.0f, static_cast<float>(SDL_GetTicks() - g_page_open) / 1500.0f);
+    pause_write(kPageBase + 0x04, pause_bits(320.0f - 7.0f * 10.0f));
+    pause_write(kPageBase + 0x28, (static_cast<std::uint32_t>(fade * 128.0f) << 24) | 0x00808080u);
+    page_text(kPageBase, "Pc Options");
+}
+void page_enter() {
+    g_page_active = true;
+    g_page_wait_release = true;
+    g_page_row = 0;
+    g_page_open = SDL_GetTicks();
+    for (bool &b : g_page_in) b = false;
+    if (pause_word(kPageRows)) g_page_rows_head = pause_word(kPageRows);
+    if (pause_word(kPageTitle)) g_page_title_head = pause_word(kPageTitle);
+    page_update();  // the records are written before the lists point at them
+    pause_write(kPageRows, kPageBase + 0x40 + 3 * 0x50);
+    pause_write(kPageTitle, kPageBase);
+    std::fprintf(stderr, "[pause] the Pc Options page opens\n");
+}
+// While the game's own pause menu is open (EU for now): when its cursor is on "Options" and Cross is pressed, our Pc Options page
+// opens instead of the game's Options screen. The press never reaches the game (poll_port strips Cross while g_row4_active).
+// Our menu's "Combo List" and "Return to Map": the game's own pause menu does them. Start is pressed for the game (unless its pause
+// menu is open already); on EU the cursor is then moved to the row and Cross is pressed for the player (pause_extra_row).
+// ---- the game's panels (the HUD, the pause menu's frame): a table of 512 entries {handle, object} at 0x26FB60. A panel's alpha (0 to 128) is
+// the top byte of the word at [object+0x14]+0xC0, or of the word at object+0x28 when [object+0x14] is 0 (what ass_SetPanelAlpha does).
+constexpr std::uint32_t kPanelTable = 0x26FB60;
+struct PanelSave {
+    std::uint32_t handle, word_addr, word;
+};
+std::vector<PanelSave> g_ui_saved;      // the panels hidden for our menu (with their old alpha word)
+std::vector<std::uint32_t> g_ui_known;  // the handles that existed when a drive of the game's own menu started
+bool g_ui_hiding = false;
+bool panel_live(int i, std::uint32_t &handle, std::uint32_t &obj) {
+    handle = pause_word(kPanelTable + 8u * static_cast<std::uint32_t>(i));
+    obj = pause_word(kPanelTable + 8u * static_cast<std::uint32_t>(i) + 4u);
+    return handle != 0 && (handle & 0x1FFu) == static_cast<std::uint32_t>(i) && obj >= 0x100000u && obj < 0x1FFFE00u;
+}
+std::uint32_t panel_alpha_addr(std::uint32_t obj) {
+    const std::uint32_t g = pause_word(obj + 0x14u);
+    return (g >= 0x100000u && g < 0x1FFFE00u) ? g + 0xC0u : obj + 0x28u;
+}
+// our menu opens: every visible panel (the HUD) is remembered and made invisible
+void ui_hide_begin() {
+    if (!g_pause_hook_known || g_ui_hiding) return;
+    g_ui_saved.clear();
+    for (int i = 0; i < 512; ++i) {
+        std::uint32_t h = 0, obj = 0;
+        if (!panel_live(i, h, obj)) continue;
+        const std::uint32_t a = panel_alpha_addr(obj), w = pause_word(a);
+        if ((w >> 24) == 0) continue;  // already invisible
+        g_ui_saved.push_back({h, a, w});
+    }
+    g_ui_hiding = true;
+    std::fprintf(stderr, "[ui] %zu panels (the HUD) are hidden while the menu is open\n", g_ui_saved.size());
+}
+void ui_hide_tick() {
+    if (!g_ui_hiding) return;
+    for (const PanelSave &p : g_ui_saved) pause_write(p.word_addr, p.word & 0x00FFFFFFu);
+}
+// our menu closes: the old alpha goes back (not when the game's own pause menu takes over: it hides and restores the HUD itself)
+void ui_hide_end() {
+    if (!g_ui_hiding) return;
+    g_ui_hiding = false;
+    if (g_ui_restore) {
+        for (const PanelSave &p : g_ui_saved)
+            if (pause_word(kPanelTable + 8u * (p.handle & 0x1FFu)) == p.handle) pause_write(p.word_addr, p.word);
+    }
+    g_ui_restore = true;
+    g_ui_saved.clear();
+}
+// a drive of the game's own menu starts: which panels exist now; the panels that appear later (its frame) are hidden until Cross
+void ui_snapshot_handles() {
+    g_ui_known.clear();
+    for (int i = 0; i < 512; ++i) {
+        std::uint32_t h = 0, obj = 0;
+        if (panel_live(i, h, obj)) g_ui_known.push_back(h);
+    }
+}
+std::vector<PanelSave> g_ui_new_saved;  // panels of the game's own pause menu that were hidden while it was driven (handle, alpha word address, the alpha word)
+int g_drive_new_max = 0;                // how many panels the game's pause menu adds by itself
+int ui_count_new() {
+    int n = 0;
+    for (int i = 0; i < 512; ++i) {
+        std::uint32_t h = 0, obj = 0;
+        if (panel_live(i, h, obj) && std::find(g_ui_known.begin(), g_ui_known.end(), h) == g_ui_known.end()) ++n;
+    }
+    return n;
+}
+void ui_hide_new_panels() {
+    int count = 0;
+    for (int i = 0; i < 512; ++i) {
+        std::uint32_t h = 0, obj = 0;
+        if (!panel_live(i, h, obj)) continue;
+        if (std::find(g_ui_known.begin(), g_ui_known.end(), h) != g_ui_known.end()) continue;
+        ++count;
+        const std::uint32_t a = panel_alpha_addr(obj), w = pause_word(a);
+        bool have = false;
+        for (PanelSave &p : g_ui_new_saved) {
+            if (p.handle != h) continue;
+            have = true;
+            if ((w >> 24) > (p.word >> 24)) p.word = w;  // the highest alpha the game gave it
+        }
+        if (!have) g_ui_new_saved.push_back({h, a, w});
+        pause_write(a, w & 0x00FFFFFFu);
+    }
+    if (count > g_drive_new_max) g_drive_new_max = count;
+}
+// the hidden panels that are still there become visible again (the game's pause frame behind a dialog, for example)
+// A level is running: the HUD (many visible panels) is there and the game is not paused.
+bool in_level() {
+    if (!g_pause_hook_known || g_pause_now) return false;
+    int visible = 0;
+    for (int i = 0; i < 512; ++i) {
+        std::uint32_t h = 0, obj = 0;
+        if (panel_live(i, h, obj) && (pause_word(panel_alpha_addr(obj)) >> 24) != 0) ++visible;
+    }
+    return visible >= 10;
+}
+void ui_restore_new_panels() {
+    for (const PanelSave &p : g_ui_new_saved)
+        if ((p.word >> 24) != 0 && pause_word(kPanelTable + 8u * (p.handle & 0x1FFu)) == p.handle) pause_write(p.word_addr, (pause_word(p.word_addr) & 0x00FFFFFFu) | (p.word & 0xFF000000u));
+    g_ui_new_saved.clear();
+}
+void open_native_row(int row) {
+    g_pending_row = g_pause_hook_known ? row : -1;
+    g_pending_ready = false;
+    g_pending_since = SDL_GetTicks();
+    // a second drive over the already hidden menu keeps the first one's lists, or its frame would stay invisible
+    if (!(g_pause_now && g_hide_native)) {
+        ui_snapshot_handles();
+        g_ui_new_saved.clear();
+        g_drive_new_max = 0;
+    }
+    g_hide_native = false;  // the screen that Cross opens must be seen
+    g_hide_until = 0;
+    g_after_drive = false;
+    if (!g_pause_now) g_inject_start_until = SDL_GetTicks() + 120;
+}
+// The highlighted row of the game's pause menu: the colour word of its row record is 0x80008080 (yellow) on the selected row.
+std::uint32_t g_row_head = 0;  // last head of the rows list (the list is emptied while the game's menu is hidden)
+int pause_row() {
+    const std::uint32_t head = pause_word(0x266940u);
+    if (head) g_row_head = head;
+    std::uint32_t rec = g_row_head, blue[4];
+    float y[4];
+    int n = 0;
+    while (n < 4 && rec >= 0x100000u && rec < 0x1FFFF00u && !(rec & 3u)) {
+        const std::uint32_t c = pause_word(rec + 0x28u);
+        if ((c & 0xFFFFu) != 0x8080u) return -1;  // not a row's colour word
+        blue[n] = (c >> 16) & 0xFFu;              // 0x00 = yellow, 0x80 = white, in between while it fades
+        y[n] = pause_float(rec + 0x08u);
+        ++n;
+        rec = pause_word(rec);
+    }
+    if (n != 4) return -1;
+    int best = 0;
+    for (int i = 1; i < 4; ++i)
+        if (blue[i] < blue[best]) best = i;
+    if (blue[best] > 0x30u) return -1;
+    for (int i = 0; i < 4; ++i)
+        if (i != best && blue[i] < blue[best] + 0x20u) return -1;  // still fading: read again
+    int row = 0;
+    for (int i = 0; i < 4; ++i)
+        if (y[i] < y[best]) ++row;
+    return row;
+}
+// While the game's own pause menu is open (EU for now): Cross on "Options" opens our Pc Options page instead of the game's Options
+// screen (poll_port strips that Cross while g_row4_active); a row chosen in our menu (Combo List, Return to Map) is reached by
+// pressing the game's own Down / Up until that row is highlighted, then Cross.
+// While the game's own pause menu is open (EU for now): Cross on "Options" opens our Pc Options page instead of the game's Options
+// screen (poll_port strips that Cross while g_row4_active). A row chosen in our menu (Combo List, Return to Map) is reached by pressing
+// the game's own Down / Up, then Cross; the game's rows, title and third list are emptied meanwhile so its menu text is not seen.
+// Combo List / Return to Map chosen in our menu: our menu stays drawn (opaque, covering the game's own menu) while the game runs and
+// its own menu is driven to the row; it goes away once the row's screen is up (drive_cover_tick).
+void begin_drive(int row) {
+    if (g_pending_row >= 0) return;  // already driving: further presses are ignored
+    if (g_pause_now && g_after_drive && g_left_menu) {  // a screen of the game is open: there is no pause menu to drive
+        leave_menu("a screen of the game is open");
+        return;
+    }
+    g_cross_at = 0;
+    g_cover = true;
+    g_ui_restore = false;
+    g_resume_on_close = false;
+    g_cover_until = 0;
+    open_native_row(row);
+    if (g_pending_row < 0) g_cover_until = SDL_GetTicks() + 700;  // the game is not hooked: only Start was pressed
+    g_menu_hold.store(false, std::memory_order_release);  // the game runs while our menu stays on screen
+    menu_paint();
+}
+void drive_cover_tick() {
+    if (!g_cover) return;
+    const Uint32 t = SDL_GetTicks();
+    static Uint32 painted = 0;
+    if (g_menu.is_open() && t - painted >= 33) {
+        painted = t;
+        menu_paint();  // the loading animation moves
+    }
+    if (!g_pause_now && !g_cross_at && g_pending_row < 0) g_cover_until = t ? t : 1;
+    if (g_cross_at) {
+        const int count = ui_count_new();
+        static Uint32 traced = 0;
+        if (t - traced >= 100) {
+            traced = t;
+            std::fprintf(stderr, "[pause] drive: %u ms after Cross: paused %d, panels %d (pause menu %d), row %d\n", static_cast<unsigned>(t - g_cross_at),
+                         g_pause_now ? 1 : 0, count, g_drive_new_max, pause_row());
+        }
+        if (t - g_cross_at > 120 && (!g_pause_now || count != g_drive_new_max)) g_cover_until = t ? t : 1;
+    }
+    if ((g_cover_until && static_cast<Sint32>(t - g_cover_until) >= 0) || t - g_pending_since > 8000) {
+        g_cover = false;
+        g_cover_until = 0;
+        if (g_hide_native && !g_resume_on_close && g_pause_now) {  // the question was not answered: show the game's own screen
+            g_hide_native = false;
+            g_ui_restore_at = t + 1;
+        }
+        close_menu("the game's own screen took over");
+    }
+}
+// While the game's own pause menu is open (EU for now): Cross on "Options" opens our Pc Options page instead of the game's Options
+// screen (poll_port strips that Cross while g_row4_active). A row chosen in our menu (Combo List, Return to Map) is reached by pressing
+// the game's own Down / Up, then Cross; the game's rows, title and third list are emptied meanwhile so its menu text is not seen.
+// Our menu comes back over the game's own pause menu (the player pressed Back in the screen that Combo List or Return to Map opened):
+// the game's menu stays hidden, ours is shown again on the same row, without its opening animation.
+void reopen_ours(int row) {
+    open_menu("back from the game's screen");
+    g_menu_opened_ticks -= 1000;
+    g_menu.move(row);
+    menu_paint();
+}
+// While the game's own pause menu is open (EU for now): Cross on "Options" opens our Pc Options page instead of the game's Options screen
+// (poll_port strips that Cross while g_row4_active). A row chosen in our menu (Combo List, Return to Map) is reached with the game's own
+// Down / Up presses (a press is repeated until the highlighted row is the wanted one), then Cross; the game's rows, title, third list and
+// its new panels (frame, blur) are hidden meanwhile, so its menu is not seen.
+void pause_extra_row(bool paused, bool eu) {
+    static const std::uint32_t kLists[3] = {0x266940u, 0x266990u, 0x2669E0u};
+    static std::uint32_t saved[3] = {};
+    static bool hidden = false;
+    if (!paused || !eu) {
+        g_row_head = 0;
+        g_yes_at = 0;
+        if (g_pending_row >= 0 && SDL_GetTicks() - g_pending_since > 4000) g_pending_row = -1;
+        hidden = false;
+        g_hide_native = false;
+        g_after_drive = false;
+        g_page_active = false;
+        g_row4_active = false;
+        g_row4_confirm = false;
+        ui_restore_new_panels();
+        return;
+    }
+    if (g_page_active) {
+        page_update();
+        return;
+    }
+    const bool keep_hidden = g_pending_row >= 0 || g_hide_native;
+    if (!hidden && !keep_hidden && pause_word(0x266940u) == 0) return;  // the game has not built its rows yet
+    const int row = pause_row();
+    if (keep_hidden) {
+        if (!hidden) {
+            for (int i = 0; i < 3; ++i) saved[i] = pause_word(kLists[i]);
+            hidden = true;
+        }
+        for (int i = 0; i < 3; ++i) pause_write(kLists[i], 0);
+        ui_hide_new_panels();
+    } else if (hidden) {
+        hidden = false;
+    }
+    if (g_yes_at && static_cast<Sint32>(SDL_GetTicks() - g_yes_at) >= 0) {
+        g_yes_at = 0;
+        g_inject_cross_until = SDL_GetTicks() + 110;
+        g_cover_until = SDL_GetTicks() + 2000;
+        std::fprintf(stderr, "[pause] drive: Yes to Return to Map\n");
+    }
+    if (g_pending_row >= 0) {
+        const Uint32 now_t = SDL_GetTicks();
+        const auto cross_now = [&]() {
+            g_inject_cross_until = now_t + 110;
+            std::fprintf(stderr, "[pause] drive: Cross on row %d\n", row);
+            g_after_drive = true;
+            g_after_drive_at = now_t;
+            g_cross_at = now_t ? now_t : 1;
+            g_after_drive_row = g_pending_row;
+            g_left_menu = false;
+            g_pending_row = -1;
+            g_pending_ready = false;
+            hidden = false;
+            g_cover_until = now_t + 4000;  // the latest: our menu goes as soon as the new screen is seen
+            g_ui_restore_at = now_t + 30;
+            if (g_after_drive_row == 2) {
+                g_after_drive = false;
+                g_cross_at = 0;
+                g_ui_restore_at = 0;
+                g_hide_native = true;
+                g_yes_at = now_t + 700;
+                g_cover_until = now_t + 4000;
+            }
+        };
+        if (now_t - g_pending_since > 6000) {
+            // the drive failed: the game's menu is given back as it was and the game goes on (a Start closes its pause menu)
+            for (int i = 0; i < 3; ++i) pause_write(kLists[i], saved[i]);
+            hidden = false;
+            std::fprintf(stderr, "[pause] drive: gave up (row now %d, wanted %d, list %08X, colour %08X): the game goes on\n", row, g_pending_row, g_row_head,
+                         g_row_head >= 0x100000u && g_row_head < 0x1FFFF00u ? pause_word(g_row_head + 0x28u) : 0u);
+            g_pending_row = -1;
+            g_pending_ready = false;
+            g_cover_until = now_t;
+            g_ui_restore_at = now_t + 1;
+            g_inject_start_until = now_t + 120;
+        } else if (!g_pending_ready) {
+            g_pending_ready = true;
+            g_pending_at = now_t + 100;  // a moment for the game's pause menu to start
+            g_pending_step = now_t + 100;
+            g_pending_settle = 0;
+            g_pending_sent = 0;
+            g_pending_blind_since = 0;
+        } else if (static_cast<Sint32>(now_t - g_pending_at) >= 0 && static_cast<Sint32>(now_t - g_pending_step) >= 0) {
+            if (row >= 0) {
+                g_pending_blind_since = 0;
+                if (row == g_pending_row) {
+                    if (!g_pending_settle) g_pending_settle = now_t + 120;  // the row has to stay highlighted for a moment
+                    else if (static_cast<Sint32>(now_t - g_pending_settle) >= 0) cross_now();
+                } else {
+                    g_pending_settle = 0;
+                    const bool down = row < g_pending_row;
+                    if (down) g_inject_down_until = now_t + 70;
+                    else g_inject_up_until = now_t + 70;
+                    g_pending_step = now_t + 250;
+                    std::fprintf(stderr, "[pause] drive: row %d, wanted %d: %s\n", row, g_pending_row, down ? "Down" : "Up");
+                }
+            }
+        }
+    }
+    // has the new screen appeared? Its panels differ from the pause menu's; the Return to Map dialog also has no lit row
+    if (g_after_drive && !g_left_menu && g_pending_row < 0 && SDL_GetTicks() - g_after_drive_at > 150) {
+        const int count = ui_count_new();
+        if (count != g_drive_new_max || (g_after_drive_row == 2 && row < 0)) {
+            g_left_menu = true;
+            if (g_cover) g_cover_until = SDL_GetTicks();
+            std::fprintf(stderr, "[pause] drive: the new screen is up after %u ms (panels %d, pause menu %d, row %d)\n",
+                         static_cast<unsigned>(SDL_GetTicks() - g_after_drive_at), count, g_drive_new_max, row);
+        }
+    }
+    // back from the screen that was opened: the game's pause menu is there again, hidden, and our menu takes over once more
+    if (g_after_drive && g_left_menu && g_pending_row < 0 && !g_menu.is_open() && !g_hide_native) {
+        const Uint32 now_t = SDL_GetTicks();
+        if (static_cast<Sint32>(now_t - g_after_drive_at) > 1500 && row >= 0 && pause_word(0x266940u) != 0 && g_drive_new_max > 0 &&
+            ui_count_new() == g_drive_new_max) {
+            g_after_drive = false;
+            g_hide_native = true;
+            g_resume_on_close = true;
+            std::fprintf(stderr, "[pause] the game's pause menu is back (row %d): our menu takes over\n", row);
+            reopen_ours(row);
+        }
+    }
+    g_row4_active = row == 3;  // the game's "Options" row
+    if (g_row4_active && g_row4_confirm) {
+        g_row4_confirm = false;
+        page_enter();
+    }
+    if (!g_row4_active) g_row4_confirm = false;
+}
+// Experiment: PS2_FORCE_WORDS=286080=0,26EF90=1 writes those guest words (hex address=hex value) on every window pass.
+void force_words() {
+    static std::vector<std::pair<std::uint32_t, std::uint32_t>> list;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        const std::string env = ps2::os::env("PS2_FORCE_WORDS");
+        std::uint32_t a = 0, v = 0;
+        bool in_value = false, any = false;
+        for (std::size_t i = 0; i <= env.size(); ++i) {
+            const char ch = i < env.size() ? env[i] : ',';
+            const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+            if (d >= 0) {
+                (in_value ? v : a) = (in_value ? v : a) * 16 + static_cast<std::uint32_t>(d);
+                any = true;
+            } else if (ch == '=') {
+                in_value = true;
+            } else {
+                if (any) list.emplace_back(a, v);
+                a = v = 0;
+                in_value = false;
+                any = false;
+            }
+        }
+        if (!list.empty()) std::fprintf(stderr, "[pause] PS2_FORCE_WORDS: %zu words are written on every pass\n", list.size());
+    }
+    static const bool only_paused = !ps2::os::env("PS2_FORCE_ONLY_PAUSED").empty();
+    if (only_paused && !g_pause_now) return;  // the test switch: write only while the game's pause menu is open
+    for (const auto &p : list) pause_write(p.first, p.second);
+}
+void pause_watch() {
+    static std::uint32_t addr = 0;
+    static int state = 0;  // 0: not looked yet, 1: flag address known, 2: game not known
+    static bool was = false;
+    if (state == 0) {
+        if (ps2::frames_run() < 120) return;
+        const std::uint32_t usa = pause_word(0x143D58), eu = pause_word(0x143D60);
+        const auto prologue = [](std::uint32_t w) { return (w >> 16) == 0x27BDu && (w & 0x8000u) != 0; };
+        const std::string env = ps2::os::env("PS2_PAUSE_FLAG");
+        if (!env.empty()) {
+            for (char ch : env) {
+                const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+                if (d >= 0) addr = addr * 16 + static_cast<std::uint32_t>(d);
+            }
+        } else if (prologue(usa) && !prologue(eu)) {
+            addr = 0x266CE4;  // USA (not verified yet: derived from the EU layout)
+        } else if (prologue(eu) && !prologue(usa)) {
+            addr = 0x266DE8;  // EU (verified)
+        }
+        state = addr ? 1 : 2;
+        g_pause_hook_known = addr == 0x266DE8;
+        if (state == 1) std::fprintf(stderr, "[pause] pause flag at 0x%08X (word now %u)\n", addr, pause_word(addr));
+        else std::fprintf(stderr, "[pause] this game build is not known to the pause hook (code words %08X %08X); F1 and Select+Start still open the menu\n", usa, eu);
+        return;
+    }
+    if (state != 1) return;
+    const bool now = pause_word(addr) == 1;
+    if (now) pause_clear_lists();
+    pause_extra_row(now, addr == 0x266DE8);
+    if (now == was) return;
+    was = now;
+    g_pause_now = now;
+    std::fprintf(stderr, "[pause] the game's pause menu %s at frame %llu\n", now ? "opened" : "closed", static_cast<unsigned long long>(ps2::frames_run()));
+    if (g_menu.is_open()) return;
+    if (now && addr != 0x266DE8) g_note_text = "Game paused  -  Home or F1: PC settings";
+    else g_note_text.clear();
+    menu_paint();
+}
 
 void poll() {
     window_stage("window thread: starting a pass of poll()");
@@ -1573,6 +2413,11 @@ void poll() {
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
     poll_port(0);
     poll_port(1);
+    pause_watch();
+    force_words();
+    closing_tick();
+    drive_cover_tick();
+    if (g_menu.is_open() && SDL_GetTicks() - g_menu_opened_ticks < 2400) menu_paint();  // the title fades in over 1.5 s
     show_notice();
     if (g_menu_redraw) menu_show_again();
     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)

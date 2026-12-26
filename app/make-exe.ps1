@@ -1,4 +1,7 @@
-﻿$app = $PSScriptRoot
+﻿# Guardian of the Globe - original work. Copyright (c) 2026 EliasM108.
+# Licensed under LICENSE-GOTG.md (not MIT). Official source: https://github.com/EliasM108/guardian-of-the-globe
+# Origin mark: GOTG-ORIGIN-2026-EM108-7f3a91c4
+$app = $PSScriptRoot
 $root = Split-Path -Parent $app
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }

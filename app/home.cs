@@ -1,3 +1,6 @@
+// Guardian of the Globe - original work. Copyright (c) 2026 EliasM108.
+// Licensed under LICENSE-GOTG.md (not MIT). Official source: https://github.com/EliasM108/guardian-of-the-globe
+// Origin mark: GOTG-ORIGIN-2026-EM108-7f3a91c4
 #pragma warning disable 0414, 0169, 0219, 0649, 0168
 using System;
 using System.Collections.Generic;

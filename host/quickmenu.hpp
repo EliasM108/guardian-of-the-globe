@@ -13,7 +13,7 @@
 namespace quickmenu {
 
 enum class Command {
-    none, resume, save, load, look, scale, sharp_2d, fullscreen, keys, quit, key_tab,
+    none, resume, save, load, look, scale, sharp_2d, fullscreen, volume, keys, quit, key_tab, keep_playing, combo_list, return_to_map, open_options,
     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
     key_defaults   // keys page: put back the default keys (asked once, like Quit)
@@ -28,6 +28,12 @@ struct Values {
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
     bool fullscreen = false;
+    int volume = 100;   // master volume in percent (audio.ini)
+    bool muted = false;
+    float title_fade = 1.0f;
+    int open_ms = 100000;
+    int close_ms = -1;  // milliseconds since the pause page started to close (-1: not closing)
+    bool cover = false;  // our menu is drawn opaque while the game drives its own menu behind it  // milliseconds since the menu opened (the pause page animates its opening)  // 0 to 1: how far the title has faded in
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
         std::string label, keys;
@@ -54,6 +60,10 @@ public:
     bool select_at(int x, int y);
     // --- the keys page (Change keys): the same panel, one line per button ---
     bool on_keys_page() const { return page_ == Page::keys; }
+    bool on_pause_page() const { return page_ == Page::pause; }
+    bool on_confirm_page() const { return page_ == Page::confirm; }
+    bool on_loading_page() const { return page_ == Page::loading; }
+    int step_at(int x) const { return x >= arrow_lo_ && x < arrow_mid_ ? -1 : 1; }  // a click at window x
     bool on_pad_page() const { return page_ == Page::keys && pad_; }
     void toggle_pad() { pad_ = !pad_; selected_ = 0; top_ = 0; capturing_ = false; defaults_armed_ = false; }
     void set_key_rows(int count) { key_rows_ = count; }  // how many lines the page has (the window knows)
@@ -69,7 +79,10 @@ private:
     bool open_ = false;
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
-    enum class Page { main, pick, keys } page_ = Page::main;
+    enum class Page { main, pick, keys, pause, confirm, loading } page_ = Page::pause;
+    bool to_map_ = false;      // the loading page's title
+    int back_from_ = 0, back_gap_ = 0;  // the extra space above the Back row, for the mouse
+    int arrow_lo_ = 0, arrow_mid_ = 0;  // where a click lowers the highlighted value
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown
     int key_rows_ = 0, top_ = 0;  // keys page: number of lines, first line shown
     int keys_shown_ = 0;       // lines the last drawing showed
@@ -80,6 +93,7 @@ private:
     int count() const;         // lines that can be highlighted on the current page
     void draw_keys(int window_width, int window_height, const Values &values, Picture &out);
     void draw_pick(int window_width, int window_height, Picture &out);
+    void draw_main(int window_width, int window_height, const Values &values, Picture &out);
     int rows_y_ = 0, footer_y_ = 0;
     // where the last drawing put the entries, for the mouse
     int entry_x_ = 0, entry_y_ = 0, entry_w_ = 0, entry_h_ = 0;
