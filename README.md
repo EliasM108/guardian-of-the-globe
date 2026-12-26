@@ -18,11 +18,11 @@ The Graphics settings tab is not finished yet and is greyed out. Full screen and
 ## Quick start (Windows 10/11, 64-bit)
 
 1. Download this repository as a ZIP from the green **Code** button and unzip it anywhere.
-2. Start `Guardian of the Globe.exe` (keep the `toolpack` folder next to it: it holds the offline build tools). If Windows or your antivirus blocks the exe, double-click `Start.cmd` instead: it starts the same app.
+2. Start `Guardian of the Globe.exe`. The first build downloads the build tools (about 122 MB) from this project's GitHub releases. If Windows or your antivirus blocks the exe, double-click `Start.cmd` instead: it starts the same app.
 3. Press **COMPILE GAME** and pick your `.iso` (USA or EU). The first build takes a while and needs a few GB of free disk space.
 4. Press **PLAY**.
 
-The app works fully offline. It never downloads anything and never checks for updates: the build tools come from the `toolpack` folder.
+The app needs internet only to download the build tools the first time. It does not check for updates.
 
 ## Settings
 
@@ -31,7 +31,7 @@ The app works fully offline. It never downloads anything and never checks for up
 - **Controls:** keyboard, mouse and controller. Press a row, then press the key or button you want within about 5 seconds; with no input the row is left empty.
 - Saves (memory card) are kept in the save folder, by default `Documents\Guardian of the Globe\Saves`.
 
-In the game: F1 quick menu, F5 quick save, F8 quick load, F11 full screen.
+In a level (European version): Start, Esc or F1 open the pause menu. F5 quick save, F8 quick load, F11 full screen.
 
 ## Legal and credit
 
@@ -43,7 +43,7 @@ In the game: F1 quick menu, F5 quick save, F8 quick load, F11 full screen.
 
 - **Picture:** two looks, Native (the game's own picture, the default) and Enhanced (sharpening and smoother edges), and an inner resolution of 1x to 4x. 2x is a good balance on a mid-range card. 3x and 4x cost a lot of graphics power, and the look has no effect at 3x and above. Vulkan is now the default graphics backend.
 - **RecompLauncher:** this release works with RecompLauncher (Easy Setup takes your disc, and Resolution, Picture look and Text and menus are in its settings). The first Play opens our menu, where you press COMPILE GAME to build your game on your own PC. Under RecompLauncher your saves and key settings live in the Saves folder next to the app. Without it they stay in Documents\Guardian of the Globe\Saves.
-- **Offline:** the build tools come in the toolpack folder, nothing is downloaded.
+- **Build tools:** downloaded once from this project's GitHub releases.
 - **Texture overrides (developer feature):** the runner can load replacement textures from a folder (PS2_TEX_OVERRIDES) and can record the game's textures (PS2_TEX_DUMP). Both are off by default, and no textures are included in this project.
 
 Bring your own game: this project contains no game files. It is unofficial and not affiliated with the owners of Ben 10.
