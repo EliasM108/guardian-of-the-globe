@@ -1055,7 +1055,6 @@ void poll_port(int port) {
         was_cross = cross;
         pressed &= ~kCross;  // the game never sees Cross on the fifth row
     }
-    if (port == 0 && (pressed & kStart) && !g_block_input[0] && !g_menu.is_open() && in_level()) open_menu("Start");
     if (g_menu.is_open()) g_block_input[port] = true;
     if (g_block_input[port]) {
         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
@@ -1582,12 +1581,12 @@ bool at_end(quickmenu::Command c, int step) {
 bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
     if (!g_menu.is_open()) {
-        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE && in_level()) {
-            open_menu("Esc");
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE && g_pause_hook_known) {
+            g_inject_start_until = SDL_GetTicks() + 120;  // Esc is Start for the game
             return true;
         }
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
-            if (g_pause_hook_known && !(SDL_GetModState() & KMOD_SHIFT) && !in_level()) {
+            if (g_pause_hook_known && !(SDL_GetModState() & KMOD_SHIFT)) {
                 g_inject_start_until = SDL_GetTicks() + 120;  // F1 is the game's Start button here; Shift+F1 opens the quick menu
                 return true;
             }
@@ -2164,7 +2163,12 @@ void pause_extra_row(bool paused, bool eu) {
     const std::uint32_t kLists[3] = {kPageRows, kPageTitle, kPageThird};
     static std::uint32_t saved[3] = {};
     static bool hidden = false;
+    static bool g_taken_over = false;  // this pause has been handled
     if (!paused || !eu) {
+        g_taken_over = false;
+        static Uint32 snapped = 0;
+        const Uint32 t = SDL_GetTicks();
+        const bool snap = eu && g_pending_row < 0 && t - snapped >= 500;
         g_row_head = 0;
         g_yes_at = 0;
         if (g_pending_row >= 0 && SDL_GetTicks() - g_pending_since > 4000) g_pending_row = -1;
@@ -2175,6 +2179,11 @@ void pause_extra_row(bool paused, bool eu) {
         g_row4_active = false;
         g_row4_confirm = false;
         ui_restore_new_panels();
+        if (snap) {  // what is on screen before a pause: everything else belongs to the pause menu
+            snapped = t;
+            ui_snapshot_handles();
+            g_drive_new_max = 0;
+        }
         return;
     }
     if (g_page_active) {
@@ -2268,6 +2277,20 @@ void pause_extra_row(bool paused, bool eu) {
             std::fprintf(stderr, "[pause] drive: the new screen is up after %u ms (panels %d, pause menu %d, row %d)\n",
                          static_cast<unsigned>(SDL_GetTicks() - g_after_drive_at), count, g_drive_new_max, row);
         }
+    }
+    if (g_pending_row >= 0 || g_after_drive || g_hide_native || g_menu.is_open()) g_taken_over = true;
+    if (!g_taken_over && row >= 0 && pause_word(kPageRows) != 0) {
+        g_taken_over = true;
+        g_hide_native = true;
+        g_resume_on_close = true;
+        for (int i = 0; i < 3; ++i) saved[i] = pause_word(kLists[i]);
+        hidden = true;
+        for (int i = 0; i < 3; ++i) pause_write(kLists[i], 0);
+        ui_hide_new_panels();
+        std::fprintf(stderr, "[pause] the game paused a level: our menu takes over\n");
+        open_menu("Start");  // a fresh opening, with the slide-in
+        menu_paint();
+        return;
     }
     // back from the screen that was opened: the game's pause menu is there again, hidden, and our menu takes over once more
     if (g_after_drive && g_left_menu && g_pending_row < 0 && !g_menu.is_open() && !g_hide_native) {
