@@ -938,9 +938,14 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
 bool in_level();
 void open_menu(const char *why);
 constexpr std::uint32_t kSndOpen = 0x0FF38u, kSndMove = 0x0ACA0u, kSndSelect = 0x0A808u, kSndBack = 0x0E9A8u;
+bool g_usa_menu = false;
 // A menu sound on its own audio device, so that it plays while the game is held.
 void play_ui(std::uint32_t ssa) {
     if (!g_pause_hook_known || g_muted.load()) return;
+    if (g_usa_menu) {  // the same four samples sit elsewhere in the USA sound memory
+        constexpr std::uint32_t kUsaSnd[4] = {0x1DF38u, 0x18F40u, 0x18AA8u, 0x1C9A8u};
+        ssa = kUsaSnd[ssa == kSndOpen ? 0 : ssa == kSndMove ? 1 : ssa == kSndSelect ? 2 : 3];
+    }
     static SDL_AudioDeviceID device = 0;
     if (!device) {
         SDL_AudioSpec want{};
@@ -1848,7 +1853,7 @@ float pause_float(std::uint32_t a) {
 // The "Pc Options" page: our own rows in the look of the game's pause menu. While it is open the game's rows list and title list
 // point at records of ours (the game draws them with its own font, on its own frame); the game gets no buttons except Start (which
 // still gives the game back); poll_port reads the buttons into g_page_in and page_update acts on them.
-constexpr std::uint32_t kPageRows = 0x266940, kPageTitle = 0x266990, kTitleRec = 0x281B88, kPageBase = 0x281CE0, kFifthRow = 0x281CA4;
+std::uint32_t kPageRows = 0x266940, kPageTitle = 0x266990, kPageThird = 0x2669E0, kTitleRec = 0x281B88, kPageBase = 0x281CE0, kFifthRow = 0x281CA4;
 float page_x(const char *t, float scale) {
     int n = 0;
     while (t[n]) ++n;
@@ -1946,7 +1951,7 @@ void page_enter() {
 // menu is open already); on EU the cursor is then moved to the row and Cross is pressed for the player (pause_extra_row).
 // ---- the game's panels (the HUD, the pause menu's frame): a table of 512 entries {handle, object} at 0x26FB60. A panel's alpha (0 to 128) is
 // the top byte of the word at [object+0x14]+0xC0, or of the word at object+0x28 when [object+0x14] is 0 (what ass_SetPanelAlpha does).
-constexpr std::uint32_t kPanelTable = 0x26FB60;
+std::uint32_t kPanelTable = 0x26FB60;
 struct PanelSave {
     std::uint32_t handle, word_addr, word;
 };
@@ -2062,7 +2067,7 @@ void open_native_row(int row) {
 // The highlighted row of the game's pause menu: the colour word of its row record is 0x80008080 (yellow) on the selected row.
 std::uint32_t g_row_head = 0;  // last head of the rows list (the list is emptied while the game's menu is hidden)
 int pause_row() {
-    const std::uint32_t head = pause_word(0x266940u);
+    const std::uint32_t head = pause_word(kPageRows);
     if (head) g_row_head = head;
     std::uint32_t rec = g_row_head, blue[4];
     float y[4];
@@ -2156,7 +2161,7 @@ void reopen_ours(int row) {
 // Down / Up presses (a press is repeated until the highlighted row is the wanted one), then Cross; the game's rows, title, third list and
 // its new panels (frame, blur) are hidden meanwhile, so its menu is not seen.
 void pause_extra_row(bool paused, bool eu) {
-    static const std::uint32_t kLists[3] = {0x266940u, 0x266990u, 0x2669E0u};
+    const std::uint32_t kLists[3] = {kPageRows, kPageTitle, kPageThird};
     static std::uint32_t saved[3] = {};
     static bool hidden = false;
     if (!paused || !eu) {
@@ -2177,7 +2182,7 @@ void pause_extra_row(bool paused, bool eu) {
         return;
     }
     const bool keep_hidden = g_pending_row >= 0 || g_hide_native;
-    if (!hidden && !keep_hidden && pause_word(0x266940u) == 0) return;  // the game has not built its rows yet
+    if (!hidden && !keep_hidden && pause_word(kPageRows) == 0) return;  // the game has not built its rows yet
     const int row = pause_row();
     if (keep_hidden) {
         if (!hidden) {
@@ -2267,7 +2272,7 @@ void pause_extra_row(bool paused, bool eu) {
     // back from the screen that was opened: the game's pause menu is there again, hidden, and our menu takes over once more
     if (g_after_drive && g_left_menu && g_pending_row < 0 && !g_menu.is_open() && !g_hide_native) {
         const Uint32 now_t = SDL_GetTicks();
-        if (static_cast<Sint32>(now_t - g_after_drive_at) > 1500 && row >= 0 && pause_word(0x266940u) != 0 && g_drive_new_max > 0 &&
+        if (static_cast<Sint32>(now_t - g_after_drive_at) > 1500 && row >= 0 && pause_word(kPageRows) != 0 && g_drive_new_max > 0 &&
             ui_count_new() == g_drive_new_max) {
             g_after_drive = false;
             g_hide_native = true;
@@ -2276,7 +2281,7 @@ void pause_extra_row(bool paused, bool eu) {
             reopen_ours(row);
         }
     }
-    g_row4_active = row == 3;  // the game's "Options" row
+    g_row4_active = row == 3 && kTitleRec != 0;  // the game's "Options" row
     if (g_row4_active && g_row4_confirm) {
         g_row4_confirm = false;
         page_enter();
@@ -2328,12 +2333,22 @@ void pause_watch() {
                 if (d >= 0) addr = addr * 16 + static_cast<std::uint32_t>(d);
             }
         } else if (prologue(usa) && !prologue(eu)) {
-            addr = 0x266CE4;  // USA (not verified yet: derived from the EU layout)
+            addr = 0x266CE4;  // USA (found by matching the two programs)
+            g_usa_menu = true;
+            kPageRows = 0x266840;
+            kPageTitle = 0x266890;
+            kPageThird = 0x2668E0;
+            kPanelTable = 0x26FA60;
+            kTitleRec = 0x281A88;
+            kPageBase = 0x281BE0;
+            kFifthRow = 0x281BA4;
+            g_page_title_head = kTitleRec;
+            g_page_rows_head = 0x281B70;
         } else if (prologue(eu) && !prologue(usa)) {
             addr = 0x266DE8;  // EU (verified)
         }
         state = addr ? 1 : 2;
-        g_pause_hook_known = addr == 0x266DE8;
+        g_pause_hook_known = addr == 0x266DE8 || g_usa_menu;
         if (state == 1) std::fprintf(stderr, "[pause] pause flag at 0x%08X (word now %u)\n", addr, pause_word(addr));
         else std::fprintf(stderr, "[pause] this game build is not known to the pause hook (code words %08X %08X); F1 and Select+Start still open the menu\n", usa, eu);
         return;
@@ -2341,13 +2356,13 @@ void pause_watch() {
     if (state != 1) return;
     const bool now = pause_word(addr) == 1;
     if (now) pause_clear_lists();
-    pause_extra_row(now, addr == 0x266DE8);
+    pause_extra_row(now, g_pause_hook_known);
     if (now == was) return;
     was = now;
     g_pause_now = now;
     std::fprintf(stderr, "[pause] the game's pause menu %s at frame %llu\n", now ? "opened" : "closed", static_cast<unsigned long long>(ps2::frames_run()));
     if (g_menu.is_open()) return;
-    if (now && addr != 0x266DE8) g_note_text = "Game paused  -  Home or F1: PC settings";
+    if (now && !g_pause_hook_known) g_note_text = "Game paused  -  Home or F1: PC settings";
     else g_note_text.clear();
     menu_paint();
 }

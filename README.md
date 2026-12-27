@@ -31,7 +31,7 @@ The app needs internet only to download the build tools the first time. It does 
 - **Controls:** keyboard, mouse and controller. Press a row, then press the key or button you want within about 5 seconds; with no input the row is left empty.
 - Saves (memory card) are kept in the save folder, by default `Documents\Guardian of the Globe\Saves`.
 
-In a level (European version): Start, Esc or F1 open the pause menu. F5 quick save, F8 quick load, F11 full screen.
+In a level: Start, Esc or F1 open the pause menu. F5 quick save, F8 quick load, F11 full screen.
 
 ## Legal and credit
 

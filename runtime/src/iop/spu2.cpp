@@ -885,7 +885,7 @@ struct MenuSample {
     std::uint32_t ssa;
     std::uint16_t pitch;  // 0 until the game has played it
 };
-MenuSample g_menu_samples[4] = {{0x0FF38u, 0x03AC}, {0x0ACA0u, 0x047B}, {0x0A808u, 0x047B}, {0x0E9A8u, 0x047B}};
+MenuSample g_menu_samples[8] = {{0x0FF38u, 0x03AC}, {0x0ACA0u, 0x047B}, {0x0A808u, 0x047B}, {0x0E9A8u, 0x047B}, {0x1DF38u, 0x03AC}, {0x18F40u, 0x047B}, {0x18AA8u, 0x047B}, {0x1C9A8u, 0x047B}};
 
 void key(Core &k, std::uint32_t mask, bool on) {
     for (int i = 0; i < 24; ++i) {
