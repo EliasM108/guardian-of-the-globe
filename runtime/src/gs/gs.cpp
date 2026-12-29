@@ -77,8 +77,8 @@ std::uint32_t shown_lines(std::uint32_t dh, std::uint32_t dy, std::uint64_t smod
     const std::uint32_t mode = hw::crt_mode();
     if (mode != 0u && mode != 2u && mode != 3u) return dh;
     const std::uint32_t scale = (smode2 & 1u) ? 2u : 1u;
-    const std::uint32_t lines = (ps2::g_options.pal ? 288u : 240u) * scale;
-    const std::uint32_t top = (ps2::g_options.pal ? 36u : 25u) * scale, span = (ps2::g_options.pal ? 256u : 224u) * scale;
+    const std::uint32_t lines = ((mode == 3u || (mode == 0u && ps2::g_options.pal)) ? 288u : 240u) * scale;
+    const std::uint32_t top = ((mode == 3u || (mode == 0u && ps2::g_options.pal)) ? 36u : 25u) * scale, span = ((mode == 3u || (mode == 0u && ps2::g_options.pal)) ? 256u : 224u) * scale;
     const std::uint32_t below = dy > top ? std::min(dy - top, span) : 0u;
     return std::min({dh, lines, below ? span - below : lines});
 }

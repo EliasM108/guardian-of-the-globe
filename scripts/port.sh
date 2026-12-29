@@ -159,6 +159,14 @@ echo "boots $boot"
 [ "${PS2_PORT_STOP:-}" != disc ] || exit 0  # tests/boot2_cases.py only checks this step
 crc=$("${py[@]}" -I "$here/pnach.py" crc "$game/disc/$program")
 echo "PCSX2 patch files for it end in _$crc.pnach"
+if [ ${#pnach[@]} -eq 0 ]; then
+  case "$crc" in
+    1712E9F9) own="$ROOT/patches/60fps-EU.pnach" ;;
+    8FCCB5D9) own="$ROOT/patches/60fps-USA.pnach" ;;
+    *) own="" ;;
+  esac
+  if [ -n "$own" ] && [ -f "$own" ]; then pnach=("$own"); echo "applying the built-in 60 fps patch"; fi
+fi
 
 echo "== [2/6] executable"
 elf="$game/disc/$program"

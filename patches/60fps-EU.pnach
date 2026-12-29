@@ -1,0 +1,3 @@
+// 60 fps: one screen refresh per frame, animation step halved to match
+patch=1,EE,00268658,word,00000001
+patch=1,EE,0013908C,word,3C0141F0

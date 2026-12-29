@@ -444,9 +444,9 @@ function Get-PlayCommand([string]$name) {
     if ($set.Fullscreen) { $arguments += ' --fullscreen' }
     if ($set.Widescreen -and -not $game.widescreen) { $arguments += ' --widescreen' }
     if ([int]$set.Language -gt 0) { $arguments += (' --language {0}' -f [int]$set.Language) }
-    if ($set.Region -eq 'pal') { $arguments += ' --pal' } elseif ($set.Region -eq 'ntsc') { $arguments += ' --ntsc' }
+    if ($set.Region -eq 'pal') { $arguments += ' --pal' } else { $arguments += ' --ntsc' }
     $ctlDir = Get-SaveDir
-    if (-not $env:PS2_GPU_BACKEND) { $env:PS2_GPU_BACKEND = 'vulkan' }; $tp = Join-Path (Join-Path $GamesDir $name) 'texpack'; if (Test-Path -LiteralPath (Join-Path $tp 'textures_index.tsv')) { $env:PS2_TEX_OVERRIDES = $tp; $env:PS2_TEX_OVERRIDE_ALL = '1' } else { Remove-Item Env:PS2_TEX_OVERRIDES -ErrorAction SilentlyContinue; Remove-Item Env:PS2_TEX_OVERRIDE_ALL -ErrorAction SilentlyContinue }; $env:PS2_KEYS = (Join-Path $ctlDir 'keys.ini'); $env:PS2_PAD_INI = (Join-Path $ctlDir 'pad.ini'); $env:PS2_AUDIO_INI = (Join-Path $ctlDir 'audio.ini')
+    if (-not $env:PS2_GPU_BACKEND) { $env:PS2_GPU_BACKEND = 'vulkan' }; $tp = Join-Path (Join-Path $GamesDir $name) 'texpack'; if (Test-Path -LiteralPath (Join-Path $tp 'textures_index.tsv')) { $env:PS2_TEX_OVERRIDES = $tp; $env:PS2_TEX_OVERRIDE_ALL = '1' } else { Remove-Item Env:PS2_TEX_OVERRIDES -ErrorAction SilentlyContinue; Remove-Item Env:PS2_TEX_OVERRIDE_ALL -ErrorAction SilentlyContinue }; $env:PS2_KEYS = (Join-Path $ctlDir 'keys.ini'); $env:PS2_PAD_INI = (Join-Path $ctlDir 'pad.ini'); $env:PS2_AUDIO_INI = (Join-Path $ctlDir 'audio.ini'); $mark = Join-Path $ctlDir 'native-default-1.2.0'; if (-not (Test-Path -LiteralPath $mark)) { try { if (Test-Path -LiteralPath $env:PS2_KEYS) { $keep = @(Get-Content -LiteralPath $env:PS2_KEYS | Where-Object { $_ -notmatch '^\s*(scale|look)\s*=' }); [IO.File]::WriteAllLines($env:PS2_KEYS, [string[]]$keep) }; Set-Content -LiteralPath $mark -Value '1' } catch { } }
     $saveHere = Get-GameSaveDir $name
     $arguments += ' --memcard "{0}" --quick-dir "{1}"' -f (Join-Path $saveHere "$name.ps2"), $saveHere
     @{ Exe = $exe; Elf = $elf; Iso = $iso; Card = (Join-Path $saveHere "$name.ps2"); Dir = (Join-Path $GamesDir $name); Arguments = $arguments }
@@ -1378,6 +1378,10 @@ $Tip = New-Object Windows.Forms.ToolTip
 
 function Get-KeepMenu($s) { try { if ($s -is [hashtable]) { if ($s.ContainsKey('KeepMenu') -and $null -ne $s['KeepMenu']) { return [bool]$s['KeepMenu'] }; return $true }; $pr = $s.PSObject.Properties['KeepMenu']; if ($null -eq $pr -or $null -eq $pr.Value) { return $true }; return [bool]$pr.Value } catch { return $true } }
 function Start-Game([string]$name) {
+    if (-not (Test-GameCurrent $name)) {
+        [void][Windows.Forms.MessageBox]::Show("This update changes the game itself.`nPress COMPILE GAME to build it again, then play.", $AppTitle, 'OK', 'Information')
+        return $false
+    }
     $play = Get-PlayCommand $name
     if (-not $play) { [void][Windows.Forms.MessageBox]::Show("The game '$name' is not built yet (or its files are gone). Please build it again.", $AppTitle, 'OK', 'Information'); return $false }
     if (-not (Test-Path -LiteralPath $play.Iso)) {
@@ -1697,17 +1701,33 @@ function Get-GameRegion($g) {
     if ($x -match 'SLUS_216|Ben-10-USA|(^|[-_ \\])USA($|[-_ .\\])') { return 'USA' }
     return ''
 }
+$script:srcStamp = ''
+function Get-SourceStamp {
+    if ($script:srcStamp) { return $script:srcStamp }
+    $files = @(Get-Item -LiteralPath (Join-Path $Root 'CMakeLists.txt'), (Join-Path $Root 'scripts\port.sh'))
+    foreach ($d in 'runtime', 'host', 'recomp', 'patches', 'cmake') {
+        $files += @(Get-ChildItem -LiteralPath (Join-Path $Root $d) -Recurse -File | Where-Object { $_.Extension -match '^\.(c|h|cpp|hpp|inc|wgsl|cmake|txt|pnach)$' })
+    }
+    $all = ($files | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm MD5).Hash }) -join ''
+    $md5 = [Security.Cryptography.MD5]::Create()
+    $script:srcStamp = [BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::ASCII.GetBytes($all)))
+    $script:srcStamp
+}
+function Test-GameCurrent([string]$name) {
+    $have = Get-GameFile $name 'build-rev.txt'
+    (Test-Path -LiteralPath $have) -and ("$(Get-Content -LiteralPath $have -Raw)".Trim() -eq (Get-SourceStamp))
+}
 function Update-HomeState {
     if (-not $homeMenu) { return }
     $disc = Get-KnownDisc
-    $built = @(Get-BuiltGames)
+    $built = @(Get-BuiltGames | Sort-Object { -not (Test-GameCurrent ([string]$_.name)) })
     $byRegion = @{}
     foreach ($bg in $built) { $r = Get-GameRegion $bg; if ($r -and -not $byRegion.ContainsKey($r)) { $byRegion[$r] = [string]$bg.name } }
     $lines = New-Object 'Collections.Generic.List[string]'
     foreach ($pair in @(@('EU', 'EU version'), @('USA', 'USA version'))) {
-        if ($byRegion.ContainsKey($pair[0])) { $lines.Add($pair[1] + '|READY|1') } else { $lines.Add($pair[1] + '|NOT BUILT|0') }
+        if ($byRegion.ContainsKey($pair[0])) { if (Test-GameCurrent $byRegion[$pair[0]]) { $lines.Add($pair[1] + '|READY|1') } else { $lines.Add($pair[1] + '|NEEDS COMPILE|0') } } else { $lines.Add($pair[1] + '|NOT BUILT|0') }
     }
-    foreach ($bg in $built) { if (-not (Get-GameRegion $bg)) { $lines.Add([string]$bg.name + '|READY|1') } }
+    foreach ($bg in $built) { if (-not (Get-GameRegion $bg)) { $lines.Add([string]$bg.name + $(if (Test-GameCurrent ([string]$bg.name)) { '|READY|1' } else { '|NEEDS COMPILE|0' })) } }
     $homeMenu.SetState([bool]$disc, [string]$disc, $lines.ToArray())
     $log = ($lines.ToArray() -join ';')
     if ($log -ne $script:homeStateLog) { $script:homeStateLog = $log; Write-AppLog ('Home state: ' + $log) }
@@ -1793,7 +1813,7 @@ function Invoke-HomeAction([string]$id) {
             Set-Image $disc
             if (-not $State.Image) { $homeMenu.ShowNotice([string]$U.imageError.Text); return }
             $nm = [string]$U.name.Text
-            if (@(Get-BuiltGames | ForEach-Object { [string]$_.name }) -contains $nm) {
+            if (@(Get-BuiltGames | ForEach-Object { [string]$_.name }) -contains $nm -and (Test-GameCurrent $nm)) {
                 $ans = [Windows.Forms.MessageBox]::Show("$nm is already built. Build it again?", $AppTitle, 'YesNo', 'Question')
                 if ($ans -ne 'Yes') { return }
             }
@@ -2856,7 +2876,7 @@ function Complete-Build($b) {
     # With patches port.sh translated a patched copy of the program (games\<name>\patched) and wrote the data patches the runner
     # applies while the game runs to games\<name>\patches.txt; the game has to be started with both (see Get-PlayCommand).
     $patchList = ''
-    if ($b.Patch.File) {
+    if ($b.Patch.File -or (Test-Path -LiteralPath (Get-GameFile $name 'patches.txt'))) {
         $patched = Get-GameFile $name ('patched\' + [IO.Path]::GetFileName($elf))
         $patchList = Get-GameFile $name 'patches.txt'
         if (-not (Test-Path -LiteralPath $patched) -or -not (Test-Path -LiteralPath $patchList)) {
@@ -2871,6 +2891,7 @@ function Complete-Build($b) {
     if ($b.Faster) { $old = Read-Game $name; if ($old -and $old.source) { $source = $old.source }; if ($old) { $took = $old.took } }
     Write-Game @{ name = $name; source = $source; built = (Get-Date).ToString('s'); took = $took; elf = (Get-RootRelative $elf); iso = (Get-RootRelative $iso)
                   pnach = (Get-RootRelative $b.Patch.File); sections = @($b.Patch.Chosen); patches = (Get-RootRelative $patchList); widescreen = $(if ($b.Wide) { '1' } else { '' }) }
+    $script:srcStamp = ''; Set-Content -LiteralPath (Get-GameFile $name 'build-rev.txt') -Value (Get-SourceStamp)
     if ($b.Batch) { Complete-Rebuild $b 'done' ''; return }
     $State.Game = $name
     try { [Media.SystemSounds]::Asterisk.Play() } catch { }
@@ -3548,3 +3569,5 @@ catch {
     Show-Fatal $_.Exception.ToString()
     exit 1
 }
+
+

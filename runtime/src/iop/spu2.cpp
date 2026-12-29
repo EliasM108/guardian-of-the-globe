@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -881,6 +882,10 @@ bool kon_late() {
 }
 
 // The pause menu's sounds are the game's own samples, read from sound memory. Addresses seen in the EU game: open, move, select, back.
+std::atomic<long long> g_menu_mute_until{0};  // ms; the host already played this menu sound itself
+std::atomic<std::uint32_t> g_menu_heard{0};    // which one the game tried to play then
+long long menu_clock() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 struct MenuSample {
     std::uint32_t ssa;
     std::uint16_t pitch;  // 0 until the game has played it
@@ -900,8 +905,14 @@ void key(Core &k, std::uint32_t mask, bool on) {
                     m.pitch = v.pitch;
                     std::fprintf(stderr, "[snd] learned %05X pitch %04X volume %04X %04X\n", v.ssa, v.pitch, v.voll, v.volr);
                 }
-            v.key_on = true;
-            if (!kon_late()) key_on(v);
+            bool muted = false;
+            if (menu_clock() < g_menu_mute_until.load())
+                for (const MenuSample &m : g_menu_samples)
+                    if (m.ssa == v.ssa) muted = true, g_menu_heard.store(v.ssa);
+            if (!muted) {
+                v.key_on = true;
+                if (!kon_late()) key_on(v);
+            }
         } else if (v.key_on) v.key_on = false;
         else if (v.phase != kOff) v.phase = kRelease;
         // for the problem report
@@ -1060,6 +1071,14 @@ void reset() {
 }
 
 void restart_ticks() { g_tick_pending = false; }
+
+void mute_menu_sounds(int ms) {
+    g_menu_mute_until.store(menu_clock() + ms);
+    for (Core &k : g_cores)  // silence voices already playing one (the game is held when this is called)
+        for (Voice &v : k.voices)
+            if (v.ssa == 0x0FF38u || v.ssa == 0x1DF38u) v.key_on = false, v.phase = decltype(v.phase){};
+}
+std::uint32_t menu_sound_heard() { return g_menu_heard.load(); }
 
 bool menu_sample(std::uint32_t ssa, std::vector<std::int16_t> &out, unsigned &pitch) {
     static const int f0[5] = {0, 60, 115, 98, 122}, f1[5] = {0, 0, -52, -55, -60};

@@ -87,3 +87,7 @@ settings.json
 /Saves/
 
 /toolpack/
+
+
+!/patches/
+!/patches/*.pnach

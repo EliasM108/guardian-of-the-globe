@@ -257,7 +257,7 @@ namespace Gotg
             }
             Item p = Add("play", "PLAY", 0, x, y, w, h, true);
             p.Enabled = AnyReady();
-            p.Hint = "Compile the game first.";
+            p.Hint = string.Join(";", games.ToArray()).Contains("NEEDS COMPILE") ? "This update needs compiling again. Press COMPILE GAME." : "Compile the game first.";
             y += h + 10f;
             Item c = Add("compile", "COMPILE GAME", 1, x, y, w, h, true);
             c.Enabled = discKnown;
@@ -394,7 +394,7 @@ namespace Gotg
                 if (tp != null) tp.Index = TemplateIndex();
             }
             else if (id == "g_look") { gLook = LookWords[it.Index]; KeysSet("look", gLook); }
-            else if (id == "g_scale") { gScale = it.Index + 1; KeysSet("scale", gScale.ToString()); ShowNotice("Resolution is used when the game starts."); Item glk = FindItem("g_look"); if (glk != null) { glk.Enabled = gScale < 3; glk.Hint = gScale < 3 ? "" : "No visible effect at 3X and above"; } }
+            else if (id == "g_scale") { gScale = it.Index + 1; KeysSet("scale", gScale.ToString()); ShowNotice(gScale > 1 ? "Above Native may run in slow motion on some PCs." : "Resolution is used when the game starts."); Item glk = FindItem("g_look"); if (glk != null) { glk.Enabled = gScale < 3; glk.Hint = gScale < 3 ? "" : "No visible effect at 3X and above"; } }
             else if (id == "g_sharp") { gSharp = SharpWords[it.Index]; KeysSet("sharp_2d", gSharp); ShowNotice("Used when the game starts."); }
             else
             {

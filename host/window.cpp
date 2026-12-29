@@ -60,6 +60,8 @@
 
 namespace ps2::iop::spu2 {
 bool menu_sample(std::uint32_t ssa, std::vector<std::int16_t> &out, unsigned &pitch);
+void mute_menu_sounds(int ms);
+std::uint32_t menu_sound_heard();
 }
 
 namespace {
@@ -300,8 +302,13 @@ Uint32 g_cross_at = 0;  // when the drive pressed Cross
 bool g_left_menu = false;
 Uint32 g_yes_at = 0;  // Return to Map: when to answer the game's own question with Cross  // the screen that Cross opens has really appeared
 bool g_resume_on_close = false;  // our menu is open over the game's own pause menu: closing it must resume the game
+Uint32 g_start_quiet_until = 0;
+bool g_own_resume_sound = false;  // we played the unpause sound, so the game's copy is muted
+bool g_level_pause = false;  // our menu came up over a level's pause
+bool start_quiet() { return static_cast<Sint32>(g_start_quiet_until - SDL_GetTicks()) > 0; }
 bool g_hide_native = false;  // the game's own pause menu is kept invisible
 Uint32 g_hide_until = 0, g_ui_restore_at = 0;
+std::uint64_t g_hold_frame = 0;  // and not before the game has drawn this far, however slow it is
 Uint32 g_hold_at = 0;  // when the game is to wait for our menu (a few frames after it opened, so the HUD can disappear)
 bool g_ui_restore = true;  // the HUD panels get their alpha back when our menu closes
 bool g_closing = false;  // our pause page is playing its closing animation
@@ -1064,6 +1071,13 @@ void poll_port(int port) {
     } else {
         rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
     }
+    if (port == 0) {  // Start is off for 1.5 s when a level's pause menu opens or closes; nowhere else
+        static bool start_dropped = false;
+        const bool start = (pressed & kStart) != 0;
+        if (!start) start_dropped = false;
+        else if (start_quiet()) start_dropped = true;
+        if (start_dropped) pressed &= ~kStart;
+    }
     if (port == 0 && static_cast<Sint32>(g_inject_start_until - SDL_GetTicks()) > 0) pressed |= kStart;
     if (port == 0 && static_cast<Sint32>(g_inject_cross_until - SDL_GetTicks()) > 0) pressed |= kCross;
     if (port == 0 && static_cast<Sint32>(g_inject_down_until - SDL_GetTicks()) > 0) pressed |= kDown;
@@ -1168,7 +1182,7 @@ void menu_paint(bool show_again = true) {
         v.muted = g_muted.load();
         v.title_fade = std::min(1.0f, static_cast<float>(SDL_GetTicks() - g_menu_opened_ticks) / 1500.0f);
         v.open_ms = static_cast<int>(SDL_GetTicks() - g_menu_opened_ticks);
-        v.cover = false;  // the game's own menu is hidden now: our box keeps its transparency
+        v.cover = g_cover;  // opaque only while the game drives its own menu behind us
         v.close_ms = g_closing ? static_cast<int>(SDL_GetTicks() - g_close_start) : -1;
         if (g_menu.on_keys_page()) {
             if (g_menu.on_pad_page()) { for (int a = 0; a < 6; ++a) v.key_rows.push_back({kPadActLabel[a], pad_holder_text(kPadActMask[a])}); }
@@ -1238,6 +1252,7 @@ void open_menu(const char *why) {
     g_key_note.clear();
     g_menu.open();
     g_menu.set_key_rows(keymap::kChangeableCount);
+    g_hold_frame = ps2::frames_run() + 7;
     if (g_pause_hook_known) g_hold_at = SDL_GetTicks() + 110;  // the game draws a few frames without the HUD, then waits
     else g_menu_hold.store(true, std::memory_order_release);
     ui_hide_begin();
@@ -1254,6 +1269,7 @@ void open_menu(const char *why) {
 
 void close_menu(const char *why) {
     if (!g_menu.is_open()) return;
+    if (g_level_pause) g_level_pause = false, g_start_quiet_until = SDL_GetTicks() + 900;
     g_menu.close();
     g_block_input[0] = g_block_input[1] = true;
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
@@ -1265,6 +1281,7 @@ void close_menu(const char *why) {
         g_resume_on_close = false;
         g_inject_start_until = SDL_GetTicks() + 120;
         g_hide_until = SDL_GetTicks() + 900;
+        g_own_resume_sound = false;
     }
     g_menu_hold.store(false, std::memory_order_release);
 }
@@ -1281,12 +1298,19 @@ void leave_menu(const char *why) {
     g_closing = true;
     g_close_start = SDL_GetTicks();
     g_close_why = why;
+    if (g_resume_on_close) {  // the unpause sound is ours, at once; the game stays held so the slide-out is smooth
+        play_ui(kSndOpen);  // the game's own pause and unpause sound is this same sample
+        ps2::iop::spu2::mute_menu_sounds(1600);  // and its copy, with what is left of the pause sound, stays silent
+        g_own_resume_sound = true;
+        g_level_pause = false;
+        g_start_quiet_until = SDL_GetTicks() + 900;
+    }
     menu_paint();
 }
 void closing_tick() {
     if (g_hold_at) {  // the game runs a few frames without the HUD, then waits for our menu
         if (!g_menu.is_open()) g_hold_at = 0;
-        else if (static_cast<Sint32>(SDL_GetTicks() - g_hold_at) >= 0) {
+        else if (static_cast<Sint32>(SDL_GetTicks() - g_hold_at) >= 0 && ps2::frames_run() >= g_hold_frame) {
             g_hold_at = 0;
             g_menu_hold.store(true, std::memory_order_release);
         }
@@ -1582,12 +1606,12 @@ bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
     if (!g_menu.is_open()) {
         if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE && g_pause_hook_known) {
-            g_inject_start_until = SDL_GetTicks() + 120;  // Esc is Start for the game
+            if (!start_quiet()) g_inject_start_until = SDL_GetTicks() + 120;  // Esc is Start for the game
             return true;
         }
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
             if (g_pause_hook_known && !(SDL_GetModState() & KMOD_SHIFT)) {
-                g_inject_start_until = SDL_GetTicks() + 120;  // F1 is the game's Start button here; Shift+F1 opens the quick menu
+                if (!start_quiet()) g_inject_start_until = SDL_GetTicks() + 120;  // F1 is the game's Start button here; Shift+F1 opens the quick menu
                 return true;
             }
             open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
@@ -1690,7 +1714,7 @@ bool menu_event(const SDL_Event &e) {
         case SDL_CONTROLLER_BUTTON_A: play_ui(kSndSelect), menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
         case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
         case SDL_CONTROLLER_BUTTON_GUIDE: leave_menu("the Guide button"); break;
-        case SDL_CONTROLLER_BUTTON_START: leave_menu("Start"); break;
+        case SDL_CONTROLLER_BUTTON_START: if (!start_quiet()) leave_menu("Start"); break;
         default: break;
         }
         return true;
@@ -2117,6 +2141,7 @@ void begin_drive(int row) {
 }
 void drive_cover_tick() {
     if (!g_cover) return;
+    ps2::iop::spu2::mute_menu_sounds(300);  // the game's menu is being worked behind ours: no clicks from it
     const Uint32 t = SDL_GetTicks();
     static Uint32 painted = 0;
     if (g_menu.is_open() && t - painted >= 33) {
@@ -2164,11 +2189,14 @@ void pause_extra_row(bool paused, bool eu) {
     static std::uint32_t saved[3] = {};
     static bool hidden = false;
     static bool g_taken_over = false;  // this pause has been handled
+    static Uint32 unpaused_since = 0;
     if (!paused || !eu) {
         g_taken_over = false;
         static Uint32 snapped = 0;
         const Uint32 t = SDL_GetTicks();
-        const bool snap = eu && g_pending_row < 0 && t - snapped >= 500;
+        if (!unpaused_since) unpaused_since = t ? t : 1;
+        // not right after a pause: the game's menu is still sliding out, and whatever is noted here is never hidden again
+        const bool snap = eu && g_pending_row < 0 && t - unpaused_since >= 1500 && t - snapped >= 500;
         g_row_head = 0;
         g_yes_at = 0;
         if (g_pending_row >= 0 && SDL_GetTicks() - g_pending_since > 4000) g_pending_row = -1;
@@ -2186,6 +2214,7 @@ void pause_extra_row(bool paused, bool eu) {
         }
         return;
     }
+    unpaused_since = 0;
     if (g_page_active) {
         page_update();
         return;
@@ -2283,6 +2312,8 @@ void pause_extra_row(bool paused, bool eu) {
         g_taken_over = true;
         g_hide_native = true;
         g_resume_on_close = true;
+        g_level_pause = true, g_start_quiet_until = SDL_GetTicks() + 900;
+        g_hide_until = 0;  // the last unpause's timer must not switch the hiding off during this pause
         for (int i = 0; i < 3; ++i) saved[i] = pause_word(kLists[i]);
         hidden = true;
         for (int i = 0; i < 3; ++i) pause_write(kLists[i], 0);
@@ -2300,6 +2331,8 @@ void pause_extra_row(bool paused, bool eu) {
             g_after_drive = false;
             g_hide_native = true;
             g_resume_on_close = true;
+        g_level_pause = true, g_start_quiet_until = SDL_GetTicks() + 900;
+        g_hide_until = 0;  // the last unpause's timer must not switch the hiding off during this pause
             std::fprintf(stderr, "[pause] the game's pause menu is back (row %d): our menu takes over\n", row);
             reopen_ours(row);
         }

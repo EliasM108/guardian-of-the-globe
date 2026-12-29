@@ -514,7 +514,10 @@ void Menu::draw_main(int window_width, int window_height, const Values &values, 
     const int head_px = title_bottom + std::max(th / 4, (old_head - title_bottom) / 2) + (confirm ? row_px / 2 : 0);  // the first row is closer to the title
     const int back_row = confirm ? 3 : pause_page ? -1 : pick_page ? 2 : n - 1;
     const int back_gap = back_row < 0 ? 0 : std::max(row_px - th, row_px / 3) + (confirm ? 0 : 3);
-    const int box_h = old_head + n * old_pitch + foot_u * s + back_gap - (pause_page ? 5 : 0) + (confirm ? row_px : pick_page ? 6 : keys_page ? (pad_ ? -10 : -5) : 0);  // 5 px lower
+    const bool slow_note = !pause_page && !confirm && !loading && !pick_page && !keys_page && values.scale_next > 1;
+    const float note_f = std::max(1.0f, tf * 0.7f);
+    const int note_px = slow_note ? static_cast<int>(8.0f * note_f) + 4 * u + 5 : 0;
+    const int box_h = note_px + old_head + n * old_pitch + foot_u * s + back_gap - (pause_page ? 5 : 0) + (confirm ? row_px : pick_page ? 6 : keys_page ? (pad_ ? -10 : -5) : 0);  // 5 px lower
     const int foot_px = box_h - head_px - n * row_px;
     const int fy = std::max(top_u * s, R + 2), fh = box_h;
     int fw = full_w, fx = R, fyA = fy, fhA = fh;
@@ -691,6 +694,10 @@ void Menu::draw_main(int window_width, int window_height, const Values &values, 
         ftext(x, y, f, t, color);
         if (bold) ftext(x + d, y, f, t, color);
     };
+    if (slow_note && kCommands[selected_] == Command::scale) {
+        const std::string note = "Above Native may run slow";
+        ink(mid - text_w(note, note_f) / 2, fy + fh - static_cast<int>(8.0f * note_f) - 6 * u - 5, note_f, note, rgba(120, 235, 50, 255), false, rgba(0, 0, 0, 255));
+    }
     ink(mid - text_w(title_text, title_f) / 2, fy + (2 * o + 2 * g + k) / 2 - static_cast<int>(4.0f * title_f), title_f, title_text, kTitleWhite, true, kTitleBlack);
     if (confirm || loading) {
         const auto dot = [&](int cx, int cy, int rad, std::uint32_t color) {
